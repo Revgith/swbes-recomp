@@ -169,7 +169,8 @@ static const int FPS_OPT[] = { 30, 60, 90, 120, 144, 0 };
 static const char *const PROMPT_NAME[] = { "Auto", "Keyboard", "Xbox Series", "Xbox One", "Xbox 360", "DualSense", "DualShock 4", "Nintendo Switch" };
 static const char *const TEXF_NAME[] = { "Original", "Nearest", "Bilinear", "Trilinear 16x" };
 static const char *const UIF_NAME[] = { "Original", "Nearest", "Bilinear", "Upscaled" };
-enum { NFPS = 6, NPROMPT = 8, NTEXF = 4, NUIF = 4, MAXRES = 8 };
+static const char *const LANG_NAME[] = { "English", "French", "Spanish", "German", "Italian" };   /* PSP language 1..5 */
+enum { NFPS = 6, NPROMPT = 8, NTEXF = 4, NUIF = 4, MAXRES = 8, NLANG = 5 };
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static void row(const char *label) {
@@ -196,6 +197,7 @@ static void fps_name(int k, char *b, size_t n) { if (FPS_OPT[k]) snprintf(b, n, 
 static void prompt_name(int k, char *b, size_t n) { snprintf(b, n, "%s", PROMPT_NAME[k]); }
 static void texf_name(int k, char *b, size_t n) { snprintf(b, n, "%s", TEXF_NAME[k]); }
 static void uif_name(int k, char *b, size_t n) { snprintf(b, n, "%s", UIF_NAME[k]); }
+static void lang_name(int k, char *b, size_t n) { snprintf(b, n, "%s", LANG_NAME[k]); }
 static int g_ch;   /* window height, for Auto resolution */
 static void res_name(int k, char *b, size_t n) {
     const int s = k ? k : psp_res_auto(g_ch);
@@ -221,6 +223,9 @@ static void options(psp_settings_t *s) {
     row("Invert look"); ch |= check("##inv", &s->invert);
     row("Aim assist"); ch |= check("##aim", &s->aim_assist);
     { int k = clampi(s->prompts, 0, NPROMPT - 1); row("Button prompts"); if (combo("##prompts", &k, NPROMPT, prompt_name)) { s->prompts = k; ch = true; } }
+    static bool ask_restart;
+    { int k = clampi(s->language - 1, 0, NLANG - 1); row("Language"); if (combo("##lang", &k, NLANG, lang_name)) { s->language = k + 1; ch = true; ask_restart = true; } }
+    row("Subtitles"); ch |= check("##subs", &s->subtitles);
     row("Volume"); ch |= ImGui::SliderInt("##vol", &s->volume, 0, 100, "%d%%");
     { int k = clampi(s->res_scale, 0, MAXRES); row("Internal resolution"); if (combo("##res", &k, MAXRES + 1, res_name)) { s->res_scale = k; ch = true; } }
     { int k = clampi(s->tex_filter, 0, NTEXF - 1); row("Texture filtering"); if (combo("##texf", &k, NTEXF, texf_name)) { s->tex_filter = k; ch = true; } }
@@ -233,8 +238,20 @@ static void options(psp_settings_t *s) {
     row("Show FPS"); ch |= check("##showfps", &s->show_fps);
     ImGui::EndTable();
     ImGui::Spacing();
-    if (ImGui::Button("Default settings")) { *s = *ui_defaults(); ch = true; g_full = true; }
+    if (ImGui::Button("Default settings")) { *s = *ui_defaults(); ch = true; g_full = true; ask_restart = true; }
     if (ch) g_dirty = true;
+    /* the game reads the language only at boot: offer to start again */
+    static int boot_lang = -1; if (boot_lang < 0) boot_lang = s->language;
+    if (ask_restart) { ask_restart = false; if (s->language != boot_lang) ImGui::OpenPopup("Restart"); }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Restart", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        ImGui::TextUnformatted("Restart to change the language?");
+        ImGui::Spacing();
+        if (ImGui::Button("Restart")) { ImGui::CloseCurrentPopup(); psp_window_restart(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Later")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
 }
 
 static void mods(void) {

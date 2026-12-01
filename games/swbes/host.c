@@ -1915,6 +1915,9 @@ static void page_tick(uint32_t addr) {
 #ifdef PSPRECOMP_DEV
     /* SWBES_OPTIONS=1 or options.cmd (dev): straight to the Options menu */
     opts_boot(f);
+    /* SWBES_MOVIE=<name> (dev): play USRDIR\FMV\<name>.PMF once the menus are up */
+    { static int done; const char *mv = done ? NULL : getenv("SWBES_MOVIE");
+      if (mv && f > 600) { done = 1; char h[400]; snprintf(h, sizeof h, "%s/PSP_GAME/USRDIR/fmv/%s.pmf", psp_io_disc(), mv); psp_movie_play(h); } }
 #endif
     /* ...then confirm team / spawn point with the game's own Select until the soldier is live */
     /* SWBES_QM_CP=<n>: spawn straight at the team's n-th command post (0-based) once one is available */

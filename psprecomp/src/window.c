@@ -26,12 +26,39 @@ enum {
     B_TRIANGLE = 0x1000, B_CIRCLE = 0x2000, B_CROSS = 0x4000, B_SQUARE = 0x8000
 };
 
-static volatile LONG g_closed;
+static volatile LONG g_closed, g_restart;
+static HWND g_hwnd;
+void psp_window_restart(void) { psp_settings_save(); g_restart = 1; if (g_hwnd) PostMessageA(g_hwnd, WM_CLOSE, 0, 0); }
 static int g_scale;
 static const char *g_title = "psprecomp";
 static uint32_t g_px[W * H];
 static uint32_t g_movie[W * H]; static volatile LONG g_movie_on;   /* movie.c: a frame shown instead of the PSP display */
 void psp_window_kick(void);
+static wchar_t g_sub[512]; static SRWLOCK g_sub_lock = SRWLOCK_INIT;   /* movie.c: subtitle line, empty = none */
+void psp_window_subtitle(const wchar_t *t) {
+    AcquireSRWLockExclusive(&g_sub_lock);
+    if (t) { wcsncpy(g_sub, t, 511); g_sub[511] = 0; } else g_sub[0] = 0;
+    ReleaseSRWLockExclusive(&g_sub_lock);
+}
+static void draw_subtitle(HDC dc, int x0, int y0, int w, int hh) {
+    wchar_t s[512]; AcquireSRWLockShared(&g_sub_lock); wcscpy(s, g_sub); ReleaseSRWLockShared(&g_sub_lock);
+    if (!s[0] || !psp_settings()->subtitles) return;
+    static HFONT f; static int fh;
+    const int h = hh / 17 > 8 ? hh / 17 : 8;
+    if (h != fh) { if (f) DeleteObject(f); fh = h; f = CreateFontW(-h, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI"); }
+    HGDIOBJ old = SelectObject(dc, f); SetBkMode(dc, TRANSPARENT);
+    RECT r = { x0 + w / 10, y0, x0 + w - w / 10, y0 + hh - h };
+    RECT m = r; DrawTextW(dc, s, -1, &m, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);   /* height of the wrapped text */
+    r.top = r.bottom - (m.bottom - m.top);
+    const int o = h / 12 > 1 ? h / 12 : 1;
+    SetTextColor(dc, RGB(0, 0, 0));
+    for (int dy = -o; dy <= o; dy += o) for (int dx = -o; dx <= o; dx += o) {
+        if (!dx && !dy) continue;
+        RECT q = { r.left + dx, r.top + dy, r.right + dx, r.bottom + dy }; DrawTextW(dc, s, -1, &q, DT_CENTER | DT_WORDBREAK);
+    }
+    SetTextColor(dc, RGB(255, 255, 255)); DrawTextW(dc, s, -1, &r, DT_CENTER | DT_WORDBREAK);
+    SelectObject(dc, old);
+}
 void psp_window_movie(const uint32_t *bgra) { if (bgra) { memcpy(g_movie, bgra, sizeof g_movie); InterlockedExchange(&g_movie_on, 1); } else InterlockedExchange(&g_movie_on, 0); psp_window_kick(); }
 
 static volatile LONG g_ui;   /* the game's own menu is up (see psp_ui_set) */
@@ -293,14 +320,14 @@ static uint32_t pad(uint8_t *ax, uint8_t *ay) {
 
 /* ---- PC settings (see window.h) ------------------------------------- */
 static psp_settings_t g_set;
-static const psp_settings_t g_def = { 60, 100, 0, 100, 0, 0, 0, 0, 0, 1, 0, 100, 0, 1, 1, 100, 1 };
+static const psp_settings_t g_def = { 60, 100, 0, 100, 0, 0, 0, 0, 0, 1, 0, 100, 0, 1, 1, 100, 1, 1, 1 };
 static const char *ini_path(void) {
     static char p[MAX_PATH];
     if (!p[0]) { GetCurrentDirectoryA(MAX_PATH - 16, p); strcat(p, "\\settings.ini"); }
     return p;
 }
 const char *psp_ini_path(void) { return ini_path(); }
-#define SET_FIELDS(X) X(fps) X(sens_pct) X(invert) X(volume) X(smooth) X(fullscreen) X(show_fps) X(tex_filter) X(ui_filter) X(aim_assist) X(res_scale) X(pad_sens) X(prompts) X(filter) X(filter_blur) X(veh_sens) X(widescreen)
+#define SET_FIELDS(X) X(fps) X(sens_pct) X(invert) X(volume) X(smooth) X(fullscreen) X(show_fps) X(tex_filter) X(ui_filter) X(aim_assist) X(res_scale) X(pad_sens) X(prompts) X(filter) X(filter_blur) X(veh_sens) X(widescreen) X(language) X(subtitles)
 psp_settings_t *psp_settings(void) {
     static volatile LONG loaded;
     if (!loaded) {
@@ -536,6 +563,7 @@ static void compose(HDC dc, uint32_t *px, int cw, int ch) {
         SetStretchBltMode(dc, g_set.smooth ? HALFTONE : COLORONCOLOR);   /* nearest: crisp pixels */
         SetBrushOrgEx(dc, 0, 0, NULL);
         StretchDIBits(dc, x0, y0, w, hh, 0, 0, W, H, g_px, &bi, DIB_RGB_COLORS, SRCCOPY);
+        if (g_movie_on) draw_subtitle(dc, x0, y0, w, hh);
     } else {
         PatBlt(dc, x0, y0, w, hh, BLACKNESS);
     }
@@ -838,6 +866,11 @@ static DWORD WINAPI window_main(LPVOID arg) {
     while (GetMessageA(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
         DispatchMessageA(&m);
+    }
+    if (g_restart) {   /* Restart (F1): start a new copy, then quit the usual way */
+        char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
+        STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+        if (CreateProcessA(exe, GetCommandLineA(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
     }
     InterlockedExchange(&g_closed, 1);
     return 0;

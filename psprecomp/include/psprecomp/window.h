@@ -61,12 +61,15 @@ typedef struct {
     int filter;       /* the game's lavender colour filter (render_gl.c glow_sharp): 0 off, 1 on */
     int filter_blur;  /* 1: soft, as the PSP's quarter-size pass; 0: per pixel */
     int veh_sens;     /* vehicle aim (ships, tanks, turrets, walkers), percent, on top of the mouse / stick one */
-    int widescreen;   /* fill a window wider than 16:9: a wider view, the HUD kept to its shape */} psp_settings_t;
+    int widescreen;   /* fill a window wider than 16:9: a wider view, the HUD kept to its shape */
+    int language;     /* the PSP system language the game is told: 1 English, 2 French, 3 Spanish, 4 German, 5 Italian */
+    int subtitles;    /* cutscene subtitles */} psp_settings_t;
 /* Widescreen: the shown picture's width over the PSP's 480:272 one (1 = the PSP's). The
  * game layer widens its camera by it; through-mode (HUD) draws are narrowed by it. */
 extern volatile float psp_wide;
 psp_settings_t *psp_settings(void);
 void psp_settings_save(void);
+void psp_window_restart(void);   /* save settings, close the window as usual, and start the game again */
 void psp_settings_reload(void);   /* read [pc] again (settings.ini changed underneath) */
 int  psp_menu_open(void);
 

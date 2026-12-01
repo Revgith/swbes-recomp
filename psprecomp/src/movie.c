@@ -25,6 +25,7 @@
 #include "at3_c.h"
 
 void psp_window_movie(const uint32_t *bgra);   /* window.c: NULL = back to the PSP display */
+void psp_window_subtitle(const wchar_t *text); /* window.c: a line under the movie, NULL = none */
 int psp_window_closed(void);
 int psp_key_down(int vk);
 void psp_key_fake(int vk, int down);
@@ -44,7 +45,7 @@ static uint8_t *read_all(const char *p, size_t *n) {
  * ffmpeg raw: its PS demuxer finds no video packets in some PMFs, CREDITS.PMF).
  * sid 0xBD: the ATRAC3+ audio, private stream 1 channel 0, each payload after
  * its 4-byte PSMF sub-header (channel id + 3). */
-static uint8_t *demux(const uint8_t *b, size_t n, uint8_t sid, size_t *out_n) {
+static uint8_t *demux(const uint8_t *b, size_t n, uint8_t sid, uint8_t ch, size_t *out_n) {
     size_t pos = n >= 16 && !memcmp(b, "PSMF", 4) ? ((size_t)b[8] << 24 | (size_t)b[9] << 16 | (size_t)b[10] << 8 | b[11]) : 0;
     uint8_t *o = (uint8_t *)malloc(n); size_t on = 0;
     while (o && pos + 6 <= n) {
@@ -58,7 +59,7 @@ static uint8_t *demux(const uint8_t *b, size_t n, uint8_t sid, size_t *out_n) {
         if (id == sid && pos + 9 < end) {
             const size_t p = pos + 9 + b[pos + 8];
             if (sid != 0xBD) { if (p < end) { memcpy(o + on, b + p, end - p); on += end - p; } }
-            else if (p + 4 <= end && b[p] == 0) { memcpy(o + on, b + p + 4, end - p - 4); on += end - p - 4; }
+            else if (p + 4 <= end && b[p] == ch) { memcpy(o + on, b + p + 4, end - p - 4); on += end - p - 4; }
         }
         pos = end;
     }
@@ -114,16 +115,60 @@ static int skip_pressed(void) {
     return hit;
 }
 
+/* Subtitles. USRDIR\SUBTITLE\<movie>.ASR ("Asura   SUBT"): a count at 0x18,
+ * then { float start s, float end s, u32 text id } each. The text is in
+ * USRDIR\MISC\CUTSCENE\CUT_<lang>.ASR ("Asura   HTXT"): a count at 0x18, then
+ * from 0x24 { u32 id, u32 chars, UTF-16 chars (with the NUL) } each. */
+typedef struct { float t0, t1; const wchar_t *text; } sub_cue;
+static int load_subs(const char *movie, int lang, sub_cue *cue, int max, uint8_t **txt_out) {
+    static const char *const SUF[6] = { "EN", "EN", "FR", "SP", "GE", "IT" };   /* by PSP language */
+    char root[MAX_PATH], p[MAX_PATH]; const char *name;
+    snprintf(root, sizeof root, "%s", movie);
+    for (char *c = root; *c; c++) if (*c == '/') *c = '\\';
+    char *s1 = strrchr(root, '\\'); if (!s1) return 0; *s1 = 0; name = movie + (s1 - root) + 1;   /* ...\FMV */
+    char *s2 = strrchr(root, '\\'); if (!s2) return 0; *s2 = 0;                                    /* ...\USRDIR */
+    char base[64]; snprintf(base, sizeof base, "%s", name); char *dot = strrchr(base, '.'); if (dot) *dot = 0;
+    size_t sn = 0, tn = 0;
+    snprintf(p, sizeof p, "%s\\SUBTITLE\\%s.ASR", root, base); uint8_t *sb = read_all(p, &sn);
+    if (!sb) return 0;
+    snprintf(p, sizeof p, "%s\\MISC\\CUTSCENE\\CUT_%s.ASR", root, SUF[lang >= 1 && lang <= 5 ? lang : 1]);
+    uint8_t *tb = read_all(p, &tn);
+    int n = 0;
+    if (tb && sn >= 0x1C && tn >= 0x24 && !memcmp(sb + 8, "SUBT", 4) && !memcmp(tb + 8, "HTXT", 4)) {
+        uint32_t cnt, tcnt; memcpy(&cnt, sb + 0x18, 4); memcpy(&tcnt, tb + 0x18, 4);
+        for (uint32_t i = 0; i < cnt && n < max && 0x1C + (size_t)i * 12 + 12 <= sn; i++) {
+            const uint8_t *e = sb + 0x1C + (size_t)i * 12; uint32_t id; memcpy(&cue[n].t0, e, 4); memcpy(&cue[n].t1, e + 4, 4); memcpy(&id, e + 8, 4);
+            size_t q = 0x24;
+            for (uint32_t k = 0; k < tcnt && q + 8 <= tn; k++) {
+                uint32_t h, c; memcpy(&h, tb + q, 4); memcpy(&c, tb + q + 4, 4);
+                if (q + 8 + (size_t)c * 2 > tn) break;
+                if (h == id && c) { cue[n].text = (const wchar_t *)(tb + q + 8); n++; break; }
+                q += 8 + (size_t)c * 2;
+            }
+        }
+    }
+    free(sb); if (n) *txt_out = tb; else free(tb);
+    fprintf(stderr, "movie: %d subtitles (%s)\n", n, SUF[lang >= 1 && lang <= 5 ? lang : 1]);
+    return n;
+}
+
 int psp_movie_play(const char *path) {
     char ff[MAX_PATH], cmd[2 * MAX_PATH + 160];
     if (!find_ffmpeg(ff, sizeof ff)) { fprintf(stderr, "movie: no ffmpeg (PATH or PSPRECOMP_FFMPEG), skipping %s\n", psp_logpath(path)); return 0; }
     size_t n = 0; uint8_t *file = read_all(path, &n);
     if (!file) { fprintf(stderr, "movie: cannot read %s\n", psp_logpath(path)); return 0; }
-    size_t esn = 0, nfr = 0, vn = 0; uint8_t *es = demux(file, n, 0xBD, &esn);
+    /* Localized movies carry one audio channel per language, in the game's order
+     * en fr ge it sp (its suffix table); the PSP language (F1) is 1 en 2 fr 3 sp 4 ge 5 it. */
+    static const uint8_t LANG_CH[6] = { 0, 0, 1, 4, 2, 3 };
+    const int lang = psp_settings()->language;
+    const uint8_t ch = lang >= 1 && lang <= 5 ? LANG_CH[lang] : 0;
+    size_t esn = 0, nfr = 0, vn = 0; uint8_t *es = demux(file, n, 0xBD, ch, &esn);
+    if (es && !esn && ch) { free(es); es = demux(file, n, 0xBD, 0, &esn); }   /* one track only: it */
     int16_t *pcm = es ? decode_audio(es, esn, &nfr) : NULL;
     free(es);
+    sub_cue cue[64]; uint8_t *subtxt = NULL; const int ncue = load_subs(path, lang, cue, 64, &subtxt); const wchar_t *cur_sub = NULL;
     char tmp[MAX_PATH]; { char td[MAX_PATH]; GetTempPathA(sizeof td, td); snprintf(tmp, sizeof tmp, "%spsprecomp_movie_%lu.264", td, GetCurrentProcessId()); }
-    { uint8_t *v = demux(file, n, 0xE0, &vn); FILE *w = v && vn ? fopen(tmp, "wb") : NULL; if (w) { fwrite(v, 1, vn, w); fclose(w); } else vn = 0; free(v); }
+    { uint8_t *v = demux(file, n, 0xE0, 0, &vn); FILE *w = v && vn ? fopen(tmp, "wb") : NULL; if (w) { fwrite(v, 1, vn, w); fclose(w); } else vn = 0; free(v); }
     free(file);
     if (!vn) { fprintf(stderr, "movie: no video in %s\n", psp_logpath(path)); free(pcm); return 0; }
     fprintf(stderr, "movie: %s, audio %.1f s\n", psp_logpath(path), nfr / 44100.0);
@@ -162,6 +207,8 @@ int psp_movie_play(const char *path) {
             Sleep(1);
         }
         if (skipped) break;
+        { const wchar_t *s = NULL; for (int c = 0; c < ncue; c++) if (due >= cue[c].t0 && due < cue[c].t1) { s = cue[c].text; break; }
+          if (s != cur_sub) { cur_sub = s; psp_window_subtitle(s); } }
         psp_window_movie(frame); shown++;
         { static const char *d; static int init; if (!init) { init = 1; d = getenv("PSPRECOMP_MOVIE_SHOT"); }   /* debug: frame 60 of each movie as a .ppm */
           if (d && shown == 60) { FILE *w = fopen(d, "wb"); if (w) { fprintf(w, "P6\n%d %d\n255\n", VW, VH);
@@ -174,8 +221,8 @@ int psp_movie_play(const char *path) {
         else Sleep(5);
         if (skip_pressed() || psp_window_closed()) { psp_audio_host_reset(MOVIE_CH); break; } }
     psp_audio_host_end(MOVIE_CH);   /* the rest drains with no gap fill */
-    psp_window_movie(NULL);
-    free(frame); free(pcm); DeleteFileA(tmp);
+    psp_window_subtitle(NULL); psp_window_movie(NULL);
+    free(frame); free(pcm); free(subtxt); DeleteFileA(tmp);
     fprintf(stderr, "movie: %ld frames%s\n", shown, skipped ? " (skipped)" : "");
     return 1;
 }

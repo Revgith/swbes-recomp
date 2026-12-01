@@ -9,6 +9,7 @@
 
 #include "psprecomp/hle.h"
 #include "psprecomp/audio_host.h"
+#include "psprecomp/window.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -427,7 +428,7 @@ static void hle_Output2OutputBlocking(void) {      /* (vol, buf) -> (ch, vol, bu
 /* sceUtilityGetSystemParam*: English, X confirms, everything else 0. */
 static void hle_GetSystemParamInt(void) {
     uint32_t id = psp_arg(0), v = 0;
-    if (id == 8) v = 1;                /* language: English */
+    if (id == 8) { const int l = psp_settings()->language; v = l >= 1 && l <= 5 ? (uint32_t)l : 1; }   /* language (F1): 1 EN 2 FR 3 ES 4 DE 5 IT */
     else if (id == 9) v = 1;           /* button swap: X = enter */
     if (psp_arg(1)) psp_write32(psp_arg(1), v);
     psp_ret(SCE_KERNEL_ERROR_OK);

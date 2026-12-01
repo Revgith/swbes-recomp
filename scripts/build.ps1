@@ -5,7 +5,7 @@ param([switch]$NoEmit, [string]$Elf)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $env:PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer;" + $env:PATH
-$vc = & vswhere -latest -property installationPath
+$vc = & vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $vcvars = "$vc\VC\Auxiliary\Build\vcvars64.bat"
 $b = "$root\build"
 # Source sanity: a file re-saved through the wrong encoding turns UTF-8 text (key-cap arrows) into

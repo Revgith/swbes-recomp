@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+I can't read the other languages, so their in-game support is limited, e.g. some glyphs might not display properly.
+
+- Language (F1 > Options): English, French, Spanish, German or Italian. Changing it restarts the game.
+- Cutscenes play in the chosen language, with subtitles (can be turned off in Options).
+- HD Font: no more gaps inside words, and shadows line up with the text.
+
 ## 0.1.6
 
 This update changes a lot, so it may be less stable than 0.1.5. If you hit problems, 0.1.5 is still available.

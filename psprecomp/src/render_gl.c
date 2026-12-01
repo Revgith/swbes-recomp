@@ -1180,12 +1180,38 @@ static void gl_draw(int prim, const psp_vertex *v, int count, const psp_draw_sta
                 if (h <= 0.0f || dv <= 0.0f) continue;
                 const uint32_t cp = fg ? fg->cp : 0x20;   /* a blank cell (no ink box): the space */
                 const float k = h / dv, R = (float)g_scale, a = g_hud_a, s = g_hud_s, cap = psp_font_cap() * k * R;
-                static float run_end = -1e9f, run_pen, run_y, run_cap; static uint32_t run_cp;
-                const int cont = fabsf(x0 - run_end) <= 2.01f && yt == run_y && cap == run_cap;
+                /* Text with a shadow comes letter by letter, shadow and face interleaved at
+                 * other sizes and offsets, so several runs are open at once: a glyph carries
+                 * on the run it touches (same row and size), else starts its own. */
+                /* A shadow comes a pixel bigger than its face, so laid out on its own it
+                 * drifts off the face along the line: a shadow run (the first of a pair
+                 * starting on the same letter, a few px apart) follows its face's pen. */
+                typedef struct { float end, pen, y, cap, dx; uint32_t cp, col; int face; } font_run;   /* face: partner + 1 */
+                static font_run runs[8]; static int run_next, last_new = -1; static uint64_t run_frame;
+                static float last_x, last_y; static uint32_t last_cp;
+                if (run_frame != g_frame) { memset(runs, 0, sizeof runs); run_frame = g_frame; last_new = -1; }   /* no run carries over from the last frame */
+                font_run *r = NULL;
+                const uint32_t dark = ((q->rgba & 0xff) + ((q->rgba >> 8) & 0xff) + ((q->rgba >> 16) & 0xff)) < 192;   /* shadow vs face: colour and alpha may change along a line */
+                const float slack = 2.01f * fmaxf(1.0f, k);   /* scaled text (a pulsing button) spaces its cells wider */
+                float best = slack;   /* the nearest run: shadow and face runs sit close together */
+                for (int ri = 0; ri < 8; ri++) {
+                    const float d = fabsf(x0 - runs[ri].end);
+                    if (runs[ri].cap > 0.0f && runs[ri].y == yt && runs[ri].cap == cap && runs[ri].col == dark && d <= best) { r = &runs[ri]; best = d; }
+                }
+                const int cont = r != NULL;
+                if (!r) {
+                    r = &runs[run_next]; r->face = 0;
+                    for (int ri = 0; ri < 8; ri++) if (runs[ri].face == run_next + 1) runs[ri].face = 0;   /* its old shadow follows it no more */
+                    if (last_new >= 0 && last_new != run_next && last_cp == cp && fabsf(x0 - last_x) <= 4.0f && fabsf(yt - last_y) <= 3.0f &&
+                        runs[last_new].col != dark) { runs[last_new].face = run_next + 1; runs[last_new].dx = last_x - x0; }
+                    last_new = run_next; last_x = x0; last_y = yt; last_cp = cp;
+                    run_next = (run_next + 1) & 7;
+                } else last_new = -1;
                 psp_font_bm bm; float kern = 0.0f;
-                const int ok = psp_font_get(cp, cont ? run_cp : 0, cap, s, &bm, &kern);
-                const float pen = cont ? run_pen + kern / (R * s) : x0;
-                run_end = x1; run_y = yt; run_cap = cap; run_cp = cp; run_pen = pen + bm.adv / (R * s);
+                const int ok = psp_font_get(cp, cont ? r->cp : 0, cap, s, &bm, &kern);
+                const font_run *fr = cont && r->face ? &runs[r->face - 1] : NULL;
+                const float pen = fr ? fr->pen + kern / (R * s) + r->dx : cont ? r->pen + kern / (R * s) : x0;
+                r->end = x1; r->y = yt; r->cap = cap; r->cp = cp; r->col = dark; r->pen = pen + bm.adv / (R * s);
                 if (!ok || bm.w <= 0 || bm.h <= 0) continue;
                 /* on whole render pixels, so the glyph is drawn 1:1 */
                 const float bl = floorf((yt + ((float)(fg ? fg->base : 0) - vt) * k) * R + 0.5f);
