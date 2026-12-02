@@ -6,7 +6,7 @@ Debug-only code does not ship: strip test hooks, debug env switches, logging and
 
 1. Fix on a branch, or on `main` for a small hotfix.
 2. Bump `VERSION` and add a section at the top of `CHANGELOG.md`.
-3. Build: `scripts\build.ps1` (or `cmake --build build` if the EBOOT and generated C are unchanged). Release builds are configured with `-DPSPRECOMP_DEV=OFF` (the default); package.ps1 refuses a dev exe.
+3. Build the release in `build-rel` (configured with `-DPSPRECOMP_DEV=OFF`, the default): `cmake --build build-rel`. `build` stays the dev build. package.ps1 packs `build-rel` and refuses a dev exe.
 4. Package: `scripts\package.ps1`. It refuses an exe built from another version. It writes to `dist\`:
    - `swbes-<version>.zip`, the release;
    - `swbes-<version>-ffmpeg-source.zip`, which must be published with it (LGPL);
@@ -31,9 +31,9 @@ Audited 2026-11-25 for the debug-only rule above. Re-check with
 - `SWBES_VCLOCK`: old-clock fallback, useful when a bug report blames pacing
 
 **Strip** (test harness and dev-only):
-- Command files polled from the working dir: host.c `key.cmd`, `ui.cmd`, `console.cmd`, `look.cmd`, `match.cmd`, `shot.cmd`, `ram.cmd`/`mod.bin`, `widgets.cmd`, `ev.cmd`, `act.cmd`, `evwatch.cmd`, `fnwatch.cmd`, `rwatch.cmd`, `rwatchall.cmd`, `wwatchall.cmd`, `watch.cmd`, `poke.cmd`, `peek.cmd`, `fnhist.cmd`, `spike.cmd`, `fps.cmd`, `pad.cmd`, `res.cmd`, `stick.cmd`, `mouse.cmd`, `cursor.cmd`, `status.tmp`; render_gl.c `shothi.cmd`, `gestats.cmd`, `gebench.cmd`, `nopost.cmd`, `fbdump.cmd`, `maxdraw.cmd`, `gltrace.cmd`, `showfb.cmd`; movie.c `key.cmd`, `pad.cmd`; misc.c `input.cmd`, `ram.cmd`, `shot.cmd`; ge.c `trace.cmd`, `skip.cmd`, `bonekill.cmd`
+- Command files polled from the working dir: host.c `key.cmd`, `ui.cmd`, `console.cmd`, `look.cmd`, `match.cmd`, `shot.cmd`, `ram.cmd`/`mod.bin`, `widgets.cmd`, `ev.cmd`, `act.cmd`, `evwatch.cmd`, `fnwatch.cmd`, `rwatch.cmd`, `rwatchall.cmd`, `wwatchall.cmd`, `watch.cmd`, `poke.cmd`, `peek.cmd`, `fnhist.cmd`, `spike.cmd`, `fps.cmd`, `pad.cmd`, `res.cmd`, `stick.cmd`, `mouse.cmd`, `cursor.cmd`, `teleport.cmd`, `status.tmp`; render_gl.c `shothi.cmd`, `gestats.cmd`, `gebench.cmd`, `nopost.cmd`, `fbdump.cmd`, `maxdraw.cmd`, `gltrace.cmd`, `showfb.cmd`; movie.c `key.cmd`, `pad.cmd`; misc.c `input.cmd`, `ram.cmd`, `shot.cmd`; ge.c `trace.cmd`, `skip.cmd`, `bonekill.cmd`
 - Dumps: `ram.bin`, `vram.bin`, `live_hi.ppm`, `livehi.ppm`, `winshot.bmp`, `iconsheet.ppm`, `capsheet.ppm`, `padglyphs.ppm`, `hudcap.ppm`, `gebench.*`, `prof*.txt`
-- Quick match: `SWBES_QUICKMATCH`, `SWBES_QM_MAP`, `SWBES_QM_NOPROFILE`, `SWBES_QM_NOSPAWN`, `SWBES_QM_CP`, `SWBES_QM_BOARD`, `SWBES_AUTOUSE`, `SWBES_SHOT`
+- Quick match: `SWBES_QUICKMATCH`, `SWBES_QM_MAP`, `SWBES_QM_NOPROFILE`, `SWBES_QM_NOSPAWN`, `SWBES_QM_CP`, `SWBES_QM_CLASS`, `SWBES_QM_BOARD`, `SWBES_AUTOUSE`, `SWBES_SHOT`
 - Test runs: `PSPRECOMP_MUTE`, `PSPRECOMP_SILENT`, `PSPRECOMP_PAINTBENCH`, `PSPRECOMP_BACKGROUND`, `PSPRECOMP_TURBO`, `PSPRECOMP_AUTOPRESS`, `PSPRECOMP_INPUTSEQ`, `PSPRECOMP_NOPACE`, `PSPRECOMP_PACE_HZ`, `SWBES_FPS_TRIM_US`
 - Logs: `SWBES_VEHDBG`, `SWBES_HUMDBG`, `SWBES_TGTDBG`, `SWBES_HITLOG`, `SWBES_CHLOG`, `SWBES_OTHERLOG`, `SWBES_READLOG`, `SWBES_MOVELOG`, `SWBES_ZOOMLOG`, `SWBES_INPGLOG`, `SWBES_PGLOG`, `SWBES_SPRLOG`, `SWBES_GLYPHLOG`, `SWBES_GLYPHTEST`, `SWBES_WATCHTXT`, `SWBES_MAPDUMP`, `SWBES_WDUMP0`, `SWBES_WDUMPALL`, `SWBES_DUMPSHEET`, `SWBES_DUMPCAPS`, `SWBES_DUMPGLYPHS`, `SWBES_DUMPHUD`, `SWBES_PSP_PROMPTS`, `SWBES_STICK_MOVE`; `PSPRECOMP_TRACE_*` (HLE, IO, SAVE, GE, SAS, MEM, SCHED, DEVCTL), `PSPRECOMP_*LOG` (FPS, DELAY, VIEW, UV, TRX, GEBENCH, ATRAC, LIGHT, VNAN, VFAD, SKIN), `PSPRECOMP_GL_TRACE`, `PSPRECOMP_GL_ALL`, `PSPRECOMP_GL_DRAWSTATS`, `PSPRECOMP_GL_PROBE`, `PSPRECOMP_GL_DEPTHDBG`, `PSPRECOMP_UIDEBUG`, `PSPRECOMP_PROF`
 - Watches and dumps: `PSPRECOMP_WATCH`, `PSPRECOMP_WATCHW`, `PSPRECOMP_WATCHW_FROM`, `PSPRECOMP_RWATCH`, `PSPRECOMP_TEXWATCH`, `PSPRECOMP_BONE_WATCH`, `PSPRECOMP_DUMP_RAM`, `PSPRECOMP_DUMP_VRAM`, `PSPRECOMP_TEX_DUMP`, `PSPRECOMP_MOVIE_DUMP`, `PSPRECOMP_MOVIE_SHOT`, `PSPRECOMP_AUDIO_WAV`, `PSPRECOMP_GEREPLAY`, `PSPRECOMP_GL_SHADOW`

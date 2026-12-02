@@ -173,8 +173,15 @@ static const char *const LANG_NAME[] = { "English", "French", "Spanish", "German
 enum { NFPS = 6, NPROMPT = 8, NTEXF = 4, NUIF = 4, MAXRES = 8, NLANG = 5 };
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-static void row(const char *label) {
+/* Help for the row being built: shown on hover over its label and, by the next
+ * row() or tip_end(), over its control (then the last item). */
+static const char *g_tip;
+static void tip_end(void) { if (g_tip) ImGui::SetItemTooltip("%s", g_tip); g_tip = NULL; }
+static void row(const char *label, const char *help = NULL) {
+    tip_end();
     ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(label);
+    if (help) ImGui::SetItemTooltip("%s", help);
+    g_tip = help;
     ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-FLT_MIN);
 }
 typedef void (*namer)(int k, char *b, size_t n);
@@ -216,26 +223,29 @@ static void options(psp_settings_t *s) {
     ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.2f);
     bool ch = false;
     { int k = -1; for (int i = 0; i < NFPS; i++) if (FPS_OPT[i] == s->fps) k = i;
-      row("Frame rate"); if (combo("##fps", &k, NFPS, fps_name)) { s->fps = FPS_OPT[k]; ch = true; } }
-    row("Mouse sensitivity"); ch |= sens("##sens", &s->sens_pct);
-    row("Stick sensitivity"); ch |= sens("##pads", &s->pad_sens);
-    row("Vehicle sensitivity"); ch |= sens("##vehs", &s->veh_sens);
-    row("Invert look"); ch |= check("##inv", &s->invert);
-    row("Aim assist"); ch |= check("##aim", &s->aim_assist);
-    { int k = clampi(s->prompts, 0, NPROMPT - 1); row("Button prompts"); if (combo("##prompts", &k, NPROMPT, prompt_name)) { s->prompts = k; ch = true; } }
+      row("Frame rate", "Frame rate cap."); if (combo("##fps", &k, NFPS, fps_name)) { s->fps = FPS_OPT[k]; ch = true; } }
+    row("Mouse sensitivity", "Mouse look speed."); ch |= sens("##sens", &s->sens_pct);
+    row("Stick sensitivity", "Controller look speed."); ch |= sens("##pads", &s->pad_sens);
+    row("Vehicle sensitivity", "Extra aim speed in ships, tanks, turrets and walkers, on top of mouse or stick sensitivity."); ch |= sens("##vehs", &s->veh_sens);
+    row("Invert look", "Flip up and down look."); ch |= check("##inv", &s->invert);
+    row("Aim assist", "Aim slows down and pulls onto targets."); ch |= check("##aim", &s->aim_assist);
+    row("Camera recenter", "Camera eases back to level on its own."); ch |= check("##recenter", &s->recenter);
+    row("Vehicle aim assist", "Vehicle shots go to the locked target. Off makes aiming much harder."); ch |= check("##vassist", &s->veh_assist);
+    { int k = clampi(s->prompts, 0, NPROMPT - 1); row("Button prompts", "Button icons in prompts. Auto follows the device you used last."); if (combo("##prompts", &k, NPROMPT, prompt_name)) { s->prompts = k; ch = true; } }
     static bool ask_restart;
-    { int k = clampi(s->language - 1, 0, NLANG - 1); row("Language"); if (combo("##lang", &k, NLANG, lang_name)) { s->language = k + 1; ch = true; ask_restart = true; } }
-    row("Subtitles"); ch |= check("##subs", &s->subtitles);
-    row("Volume"); ch |= ImGui::SliderInt("##vol", &s->volume, 0, 100, "%d%%");
-    { int k = clampi(s->res_scale, 0, MAXRES); row("Internal resolution"); if (combo("##res", &k, MAXRES + 1, res_name)) { s->res_scale = k; ch = true; } }
-    { int k = clampi(s->tex_filter, 0, NTEXF - 1); row("Texture filtering"); if (combo("##texf", &k, NTEXF, texf_name)) { s->tex_filter = k; ch = true; } }
-    { int k = clampi(s->ui_filter, 0, NUIF - 1); row("UI filtering"); if (combo("##uif", &k, NUIF, uif_name)) { s->ui_filter = k; ch = true; } }
-    row("Color grade"); ch |= check("##filter", &s->filter);
-    row("Grade blur"); ch |= check("##fblur", &s->filter_blur);
-    row("Smooth scaling"); ch |= check("##smooth", &s->smooth);
+    { int k = clampi(s->language - 1, 0, NLANG - 1); row("Language", "Game text and cutscene language. Needs a restart."); if (combo("##lang", &k, NLANG, lang_name)) { s->language = k + 1; ch = true; ask_restart = true; } }
+    row("Subtitles", "Subtitles in cutscenes."); ch |= check("##subs", &s->subtitles);
+    row("Volume", "Game volume."); ch |= ImGui::SliderInt("##vol", &s->volume, 0, 100, "%d%%");
+    { int k = clampi(s->res_scale, 0, MAXRES); row("Internal resolution", "3D render size, in multiples of the PSP's 480x272. Higher is sharper and slower. Auto fits the window."); if (combo("##res", &k, MAXRES + 1, res_name)) { s->res_scale = k; ch = true; } }
+    { int k = clampi(s->tex_filter, 0, NTEXF - 1); row("Texture filtering", "Smoothing of world textures. Original is the game's own."); if (combo("##texf", &k, NTEXF, texf_name)) { s->tex_filter = k; ch = true; } }
+    { int k = clampi(s->ui_filter, 0, NUIF - 1); row("UI filtering", "Smoothing of the HUD and menus. Upscaled keeps text edges sharp."); if (combo("##uif", &k, NUIF, uif_name)) { s->ui_filter = k; ch = true; } }
+    row("Color grade", "The game's lavender color filter."); ch |= check("##filter", &s->filter);
+    row("Grade blur", "Soft color filter, as on the PSP. Off: per pixel."); ch |= check("##fblur", &s->filter_blur);
+    row("Smooth scaling", "Smooth scaling to the window instead of nearest."); ch |= check("##smooth", &s->smooth);
     row("Fullscreen"); if (check("##full", &s->fullscreen)) { ch = true; g_full = true; }
-    row("Widescreen"); ch |= check("##wide", &s->widescreen);
-    row("Show FPS"); ch |= check("##showfps", &s->show_fps);
+    row("Widescreen", "On screens wider than 16:9, widen the 3D view. The HUD keeps its shape."); ch |= check("##wide", &s->widescreen);
+    row("Show FPS", "Show the frame rate."); ch |= check("##showfps", &s->show_fps);
+    tip_end();
     ImGui::EndTable();
     ImGui::Spacing();
     if (ImGui::Button("Default settings")) { *s = *ui_defaults(); ch = true; g_full = true; ask_restart = true; }

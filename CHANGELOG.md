@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.8
+
+- Starfighters have their own binds (F1 > Controls, "Ship: ..."): nose up/down, turn, throttle and boost.
+- Alt no longer opens the window menu and pauses the game.
+- Jet packs fire once per press instead of twice (#7).
+- Aim assist is now two options (F1 > Options): Aim assist on foot, Vehicle aim assist in vehicles. Turning either off no longer pulls shots onto targets.
+- Leaving Vehicle aim assist on is recommended: without it, vehicle aiming is very hard.
+- Camera recenter option (F1 > Options): off keeps the view where you aimed it.
+- Title screen prompt shows your key in every language.
+- Fixed a crash while loading (#5).
+- Closing a campaign popup with Space no longer makes you jump.
+- Cutscenes with on-screen text (the act intros) show it in the chosen language.
+
 ## 0.1.7
 
 I can't read the other languages, so their in-game support is limited, e.g. some glyphs might not display properly.

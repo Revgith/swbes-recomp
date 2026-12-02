@@ -127,9 +127,9 @@ void psp_trace_watch(uint32_t addr, void (*fn)(uint32_t)) {
      * function entry of the game through psp_trace_enter (~5% of a frame) */
     if (fn) psp_trace_hook_bits[(addr >> 2 & 4095) >> 5] |= 1u << ((addr >> 2) & 31);
 }
-/* Persistent hooks (game layers): up to 32, filtered by a 4096-bit bitmap so
+/* Persistent hooks (game layers): up to 64, filtered by a 4096-bit bitmap so
  * the per-entry cost stays one load and a test. */
-static struct { uint32_t addr; void (*fn)(uint32_t); } g_hooks[32];
+static struct { uint32_t addr; void (*fn)(uint32_t); } g_hooks[64];
 static int g_nhooks;
 uint32_t psp_trace_hook_bits[128];
 int psp_trace_skip;
@@ -138,7 +138,7 @@ uint32_t psp_post_ra, psp_post_sp;
 void (*psp_post_fn)(void);
 void psp_post_run(void) { psp_post_ra = 0; if (psp_post_fn && psp_cpu.r[29] == psp_post_sp) psp_post_fn(); }   /* same frame: not a later call returning to the same site */
 void psp_trace_hook(uint32_t addr, void (*fn)(uint32_t)) {
-    if (g_nhooks >= 32) { fprintf(stderr, "psp_trace_hook: table full, %08X dropped\n", addr); return; }
+    if (g_nhooks >= 64) { fprintf(stderr, "psp_trace_hook: table full, %08X dropped\n", addr); return; }
     g_hooks[g_nhooks].addr = addr; g_hooks[g_nhooks].fn = fn; g_nhooks++;
     g_hook_bits[(addr >> 2 & 4095) >> 5] |= 1u << ((addr >> 2) & 31);
 }

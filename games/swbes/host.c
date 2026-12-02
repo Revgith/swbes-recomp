@@ -169,6 +169,7 @@ uint32_t g_hum_map; static long g_hum_frame = -100; static long g_force_ch = -1,
 enum { B_JUMP, B_SPRINT, B_CROUCH, B_EQUIP, B_THROW, B_USE, B_CYCLE2, B_SEAT, B_TARGET, B_STUNT, B_AUTOPILOT, B_W1, B_W2, B_W3, B_W4, B_W5, B_HERO_YES, B_HERO_NO,
        B_FWD, B_BACK, B_LEFT, B_RIGHT, B_FIRE, B_AIM, B_CYCLE1,   /* movement, mouse buttons, next weapon */
        B_RECENTER, B_TSEARCH, B_WACTION, B_SPRINT_TOG, B_PREVW, B_THOLD,   /* PSP actions with no default key (None) */
+       B_F_UP, B_F_DOWN, B_F_LEFT, B_F_RIGHT, B_F_THR_UP, B_F_THR_DN, B_F_BOOST,   /* starfighters (#7) */
        B_PAUSE, B_SELECT, B_CONFIRM, B_CANCEL, B_TAB_L, B_TAB_R, B_MENU_X, B_MENU_Y, B_NAV_UP, B_NAV_DOWN, B_NAV_LEFT, B_NAV_RIGHT,   /* menus */
        B_COUNT };
 static struct { const char *id, *def; int vk; char name[16]; } g_bind[B_COUNT] = {
@@ -178,6 +179,8 @@ static struct { const char *id, *def; int vk; char name[16]; } g_bind[B_COUNT] =
     { "hero_accept", "Y" }, { "hero_decline", "N" },
     { "forward", "W" }, { "back", "S" }, { "left", "A" }, { "right", "D" }, { "fire", "LMB" }, { "aim", "RMB" }, { "next_weapon", "Wheel" },
     { "recenter_camera", "None" }, { "target_search", "None" }, { "weapon_action", "R" }, { "sprint_toggle", "None" }, { "prev_weapon", "None" }, { "target_hold", "None" },
+    { "ship_nose_up", "W" }, { "ship_nose_down", "S" }, { "ship_turn_left", "A" }, { "ship_turn_right", "D" },
+    { "ship_throttle_up", "Shift" }, { "ship_throttle_down", "Ctrl" }, { "ship_boost", "Space" },
     { "pause", "P" }, { "select", "Tab" }, { "menu_confirm", "Enter" }, { "menu_back", "Esc" }, { "menu_tab_left", "Q" }, { "menu_tab_right", "E" },
     { "menu_option_1", "R" }, { "menu_option_2", "F" }, { "menu_up", "Up" }, { "menu_down", "Down" }, { "menu_left", "Left" }, { "menu_right", "Right" },
 };
@@ -205,6 +208,9 @@ static void bind_note(const char *fmt, ...) {
     fprintf(stderr, "settings.ini: %s\n", s);
 }
 static const unsigned g_pad_def[B_COUNT]; static unsigned g_pad_of[B_COUNT];   /* below */
+#define BIND_FLY(b) ((b) >= B_F_UP && (b) <= B_F_BOOST)
+/* Ship binds came after the on-foot ones they used to share: an ini without them takes those. */
+static int fly_from(int b) { static const int F[] = { B_FWD, B_BACK, B_LEFT, B_RIGHT, B_SPRINT, B_CROUCH, B_JUMP }; return F[b - B_F_UP]; }
 /* Every action takes a pad button ([pad]); the sticks move and aim as well. */
 static int pad_bindable(int b) { (void)b; return 1; }
 /* settings.ini written by an older release keeps that release's defaults.
@@ -233,6 +239,7 @@ static void binds_load(void) {
     for (int i = 0; i < B_COUNT; i++) {
         if (!pad_bindable(i)) { g_pad_of[i] = 0; continue; }
         GetPrivateProfileStringA("pad", g_bind[i].id, "", v, sizeof v, ini);
+        if (!v[0] && i == B_F_BOOST) { GetPrivateProfileStringA("pad", g_bind[B_JUMP].id, "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("pad", g_bind[i].id, v, ini); }
         if (!v[0]) WritePrivateProfileStringA("pad", g_bind[i].id, psp_pad_bind_name(g_pad_def[i]), ini);
         g_pad_of[i] = v[0] ? psp_pad_bind_parse(v) : g_pad_def[i];
         if (v[0] && !g_pad_of[i] && _stricmp(v, "None")) { bind_note("Unknown pad button \"%s\" for %s: using %s", v, g_bind[i].id, psp_pad_bind_name(g_pad_def[i])); g_pad_of[i] = g_pad_def[i]; } }
@@ -242,6 +249,7 @@ static void binds_load(void) {
         for (int i = 0; i < 12; i++) psp_pad_map[i] = g_pad_of[M[i]]; }
     for (int i = 0; i < B_COUNT; i++) {
         GetPrivateProfileStringA("keys", g_bind[i].id, "", v, sizeof v, ini);
+        if (!v[0] && BIND_FLY(i)) { GetPrivateProfileStringA("keys", g_bind[fly_from(i)].id, "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("keys", g_bind[i].id, v, ini); }
         if (!v[0]) WritePrivateProfileStringA("keys", g_bind[i].id, g_bind[i].def, ini);
         g_bind[i].vk = v[0] ? key_parse(v, g_bind[i].name) : 0;
         if (!_stricmp(v[0] ? v : g_bind[i].def, "None")) { strcpy(g_bind[i].name, "None"); g_bind[i].vk = 0; continue; }   /* unbound */
@@ -254,7 +262,7 @@ static void binds_load(void) {
         if (!g_bind[i].vk) { if (v[0]) bind_note("Unknown key \"%s\" for %s: using %s", v, g_bind[i].id, g_bind[i].def);
             g_bind[i].vk = key_parse(g_bind[i].def, g_bind[i].name); } }
     for (int i = 0; i < B_COUNT; i++) for (int j = i + 1; j < B_COUNT; j++)   /* one key, two actions in the same mode (play / menus) */
-        if (g_bind[i].vk && g_bind[i].vk == g_bind[j].vk && (i >= B_PAUSE) == (j >= B_PAUSE)
+        if (g_bind[i].vk && g_bind[i].vk == g_bind[j].vk && (i >= B_PAUSE) == (j >= B_PAUSE) && BIND_FLY(i) == BIND_FLY(j)
             && !(i == B_AUTOPILOT && j == B_WACTION))   /* starfighter only / on foot only */
             bind_note("%s is bound to both %s and %s", g_bind[i].name, g_bind[i].id, g_bind[j].id);
 }
@@ -262,12 +270,14 @@ static void binds_load(void) {
 static void binds_menu(void) {
     static const struct { int b; const char *label; int flags; } L[] = {
         { B_FWD, "Move forward" }, { B_BACK, "Move back" }, { B_LEFT, "Move left" }, { B_RIGHT, "Move right" },
-        { B_JUMP, "Jump / boost" }, { B_SPRINT, "Sprint / throttle up" }, { B_SPRINT_TOG, "Sprint (toggle)" }, { B_CROUCH, "Crouch / throttle down" },
+        { B_JUMP, "Jump / vehicle boost" }, { B_SPRINT, "Sprint" }, { B_SPRINT_TOG, "Sprint (toggle)" }, { B_CROUCH, "Crouch" },
         { B_FIRE, "Fire" }, { B_AIM, "Aim / zoom" }, { B_CYCLE1, "Next weapon", PSP_BIND_WHEEL }, { B_PREVW, "Previous weapon (turret)" }, { B_THROW, "Secondary fire" },
         { B_CYCLE2, "Next secondary" }, { B_W1, "Weapon 1" }, { B_W2, "Weapon 2" }, { B_W3, "Weapon 3" }, { B_W4, "Weapon 4" }, { B_W5, "Weapon 5" },
         { B_USE, "Use / enter / land" }, { B_EQUIP, "Change equipment" }, { B_SEAT, "Change seat" },
         { B_TARGET, "Cycle target" }, { B_STUNT, "Stunt" }, { B_AUTOPILOT, "Autopilot" }, { B_HERO_YES, "Accept hero" }, { B_HERO_NO, "Decline hero" },
         { B_RECENTER, "Recenter camera (hold)" }, { B_TSEARCH, "Target search" }, { B_THOLD, "Target hold" }, { B_WACTION, "Reload" },
+        { B_F_THR_UP, "Ship: throttle up", PSP_BIND_FLY }, { B_F_THR_DN, "Ship: throttle down", PSP_BIND_FLY }, { B_F_BOOST, "Ship: boost", PSP_BIND_FLY },
+        { B_F_UP, "Ship: nose up", PSP_BIND_FLY }, { B_F_DOWN, "Ship: nose down", PSP_BIND_FLY }, { B_F_LEFT, "Ship: turn left", PSP_BIND_FLY }, { B_F_RIGHT, "Ship: turn right", PSP_BIND_FLY },
         { B_PAUSE, "Pause", PSP_BIND_MENU }, { B_SELECT, "Select (map)", PSP_BIND_MENU }, { B_CONFIRM, "Menu: confirm", PSP_BIND_MENU | PSP_BIND_SPACE },
         { B_CANCEL, "Menu: back", PSP_BIND_MENU | PSP_BIND_BKSP }, { B_TAB_L, "Menu: tab left", PSP_BIND_MENU }, { B_TAB_R, "Menu: tab right", PSP_BIND_MENU },
         { B_MENU_X, "Menu: option 1", PSP_BIND_MENU }, { B_MENU_Y, "Menu: option 2", PSP_BIND_MENU },
@@ -289,7 +299,7 @@ static const unsigned g_pad_def[B_COUNT] = {   /* defaults; g_pad_of has them as
     [B_THROW] = PSP_PAD_LB, [B_USE] = PSP_PAD_X, [B_CYCLE2] = PSP_PAD_RB, [B_SEAT] = PSP_PAD_DOWN,
     [B_TARGET] = PSP_PAD_RIGHT, [B_STUNT] = PSP_PAD_RS, [B_AUTOPILOT] = PSP_PAD_LEFT, [B_WACTION] = PSP_PAD_LEFT,
     [B_HERO_YES] = PSP_PAD_LEFT, [B_HERO_NO] = PSP_PAD_RIGHT,
-    [B_FIRE] = PSP_PAD_RT, [B_AIM] = PSP_PAD_LT, [B_CYCLE1] = PSP_PAD_Y,
+    [B_FIRE] = PSP_PAD_RT, [B_AIM] = PSP_PAD_LT, [B_CYCLE1] = PSP_PAD_Y, [B_F_BOOST] = PSP_PAD_A,   /* ship throttle and steering: the sticks */
     [B_PAUSE] = PSP_PAD_START, [B_SELECT] = PSP_PAD_BACK, [B_CONFIRM] = PSP_PAD_A, [B_CANCEL] = PSP_PAD_B,
     [B_TAB_L] = PSP_PAD_LB, [B_TAB_R] = PSP_PAD_RB, [B_MENU_X] = PSP_PAD_X, [B_MENU_Y] = PSP_PAD_Y,
     [B_NAV_UP] = PSP_PAD_UP, [B_NAV_DOWN] = PSP_PAD_DOWN, [B_NAV_LEFT] = PSP_PAD_LEFT, [B_NAV_RIGHT] = PSP_PAD_RIGHT,
@@ -309,6 +319,7 @@ static int key_remap(int vk) {
 static int key_held(int b) { const int vk = g_bind[b].vk; if (!vk) return 0;
     return vk == VK_LBUTTON ? psp_mouse_left() : vk == VK_RBUTTON ? psp_mouse_right() : vk == VK_WHEEL ? 0 : psp_key_down(vk); }
 #define BIND_DOWN(b) (key_held(b) || pad_held(g_pad_of[b]))
+static int fly_throttle(void) { return BIND_DOWN(B_F_THR_DN) - BIND_DOWN(B_F_THR_UP); }   /* window layer: onto the stick y */
 static int fire_held(void) { return BIND_DOWN(B_FIRE); }
 /* A tap-style bind: 1 once per press (at the next read of its channel), as a PSP tap source gives one read. */
 static int take_press(int b) { static long f[B_COUNT]; static int was[B_COUNT], pend[B_COUNT];
@@ -401,12 +412,96 @@ static void con_run(void) {
                 if (!v || !board(v)) fprintf(stderr, "board: no vehicle\n"); continue; }
             if (sscanf(line, "%*s %15s", w) == 1 && (!strcmp(w, "tank") || !strcmp(w, "turret"))) { g_want_vt = w[1] == 'u' ? 0x0042C998u : 0x0042AA00u; const int ok = board(0); g_want_vt = 0x00428A60u; if (!ok) fprintf(stderr, "board: no tank\n"); continue; }
             sscanf(line, "%*s %x", &id); if (!board(id)) fprintf(stderr, "board: no vehicle %X\n", id); continue; }
+#ifdef PSPRECOMP_DEV   /* debug commands: not in releases */
+        if (!strcmp(name, "puppets")) {   /* debug (probe): the puppet selector 0xA24BFC after SWB.FE.SelectPuppet.Init */
+            void qm_strings_ext(uint32_t, int); const uint32_t ps = 0x00A24BFCu, pl = psp_read32(ps + 8);
+            fprintf(stderr, "puppets: on %u hero %d player %08X cur %08X n %d idx %d\n", psp_read8(ps), (int)psp_read32(ps + 4), pl, pl ? psp_read32(pl + 0x68) : 0, (int)psp_read32(ps + 0x1C), (int)psp_read32(ps + 0x24));
+            uint32_t nd = psp_read32(ps + 0x0C);
+            for (int i = 0; nd && i < 64; i++, nd = psp_read32(nd + 8)) { const uint32_t r = psp_read32(nd);
+                fprintf(stderr, "puppet %d rec %08X id %08X:", i, r, psp_read32(r)); qm_strings_ext(r, 2); fprintf(stderr, "\n"); }
+            continue; }
+        if (!strcmp(name, "soldiers")) {   /* debug (probe): every soldier, distance from the player, words for finding the team */
+            extern uint32_t g_player_soldier, g_soldiers[128]; extern long g_soldier_seen[128]; const uint32_t me = g_player_soldier;
+            if (a1 == 2) { const uint32_t T = 0x005CBBC8u, b = psp_read32(T), n = psp_read32(T + 4);   /* "soldiers 2": controllers, pointers to soldiers */
+                for (uint32_t k = 0; k < n && k < 4096; k++) for (uint32_t nd = psp_read32(b + 4 * k), g = 0; nd && g < 256; nd = psp_read32(nd + 4), g++) {
+                    const uint32_t o = psp_read32(nd); if (psp_read8(nd + 8) || psp_read32(o) != 0x00426E08u) continue;
+                    const uint32_t vb = o + psp_read32(psp_read32(o) - 0xC), ib = o + psp_read32(psp_read32(o) - 0x10);
+                    fprintf(stderr, "ctl %08X team %u unit %X id %X hp %.1f/%.1f:", o, psp_read32(o + 4), psp_read32(o + 0x20), psp_read32(ib + 4), psp_read_f32(vb + 0x28), psp_read_f32(vb + 0x2C));
+                    for (uint32_t w = 0; w < 0x400; w += 4) { const uint32_t p = psp_read32(o + w);
+                        if (p >= 0x08800000u && p < 0x0A000000u && (psp_read32(p) == 0x00425210u || (psp_read32(p) >= 0x08800000u && psp_read32(p) < 0x0A000000u && psp_read32(psp_read32(p)) == 0x00425210u))) fprintf(stderr, " +%X=%08X", w, p); }
+                    fprintf(stderr, "\n"); }
+                continue; }
+            for (int i = 0; i < 128; i++) { const uint32_t o = g_soldiers[i];
+                { extern int g_freeze; if (!o || (!g_freeze && psp_game_frames - g_soldier_seen[i] > 60)) continue; }   /* frozen soldiers stop refreshing seen */
+                const float dx = psp_read_f32(o + (o == me ? 0x3B8 : 0x338)) - psp_read_f32(me + 0x3B8), dz = psp_read_f32(o + (o == me ? 0x3C0 : 0x340)) - psp_read_f32(me + 0x3C0);
+                fprintf(stderr, "soldier %08X%s vt %08X d %.1f at %.2f %.2f %.2f hp %.1f", o, o == me ? "*" : "", psp_read32(o), sqrtf(dx * dx + dz * dz), psp_read_f32(o + (o == me ? 0x3B8 : 0x338)), psp_read_f32(o + (o == me ? 0x3BC : 0x33C)), psp_read_f32(o + (o == me ? 0x3C0 : 0x340)),
+                        -1.0f);
+                {   /* its unit (0x426E08, same id as soldier+0x434): team and health */
+                    const uint32_t T = 0x005CBBC8u, tb = psp_read32(T), tn = psp_read32(T + 4), sid = psp_read32(o + 0x434);
+                    for (uint32_t k = 0; k < tn && k < 4096; k++) for (uint32_t nd = psp_read32(tb + 4 * k), g = 0; nd && g < 256; nd = psp_read32(nd + 4), g++) {
+                        const uint32_t u = psp_read32(nd); if (psp_read8(nd + 8) || psp_read32(u) != 0x00426E08u || psp_read32(u + psp_read32(0x00426E08u - 0x10) + 4) != sid) continue;
+                        fprintf(stderr, " team %u uhp %.1f", psp_read32(u + 4), psp_read_f32(u + psp_read32(0x00426E08u - 0xC) + 0x28)); } }
+                if (a1 == 1) for (uint32_t w = 0; w < 0x600; w += 4) fprintf(stderr, " %X", psp_read32(o + w));   /* "soldiers 1": raw words */
+                fprintf(stderr, "\n"); }
+            continue; }
+        if (!strcmp(name, "hooklog")) { unsigned f = 0; sscanf(line, "%*s %x", &f); void hooklog_fn(uint32_t); void psp_trace_hook(uint32_t, void (*)(uint32_t));   /* debug: log r4..r6 at fn entry */
+            psp_trace_hook(f, hooklog_fn); fprintf(stderr, "hooklog: %08X\n", f); continue; }
+        if (!strcmp(name, "dump")) { unsigned a = 0, n = 16; sscanf(line, "%*s %x %x", &a, &n);   /* debug: "dump addr nwords" */
+            for (unsigned i = 0; i < n && i < 1024; i++) fprintf(stderr, "%s%08X", i % 8 ? " " : i ? "\ndump " : "dump ", psp_read32(a + 4 * i));
+            fprintf(stderr, "\n"); continue; }
+        if (!strcmp(name, "findptr")) { unsigned v = 0; sscanf(line, "%*s %x", &v); int c = 0;   /* debug: every word in RAM (and data) equal to v */
+            for (uint32_t a = 0x00400000u; a < 0x0A000000u && c < 64; a += 4) { if (a == 0x00C00000u) a = 0x08800000u; if (psp_read32(a) == v) { fprintf(stderr, "findptr %08X @ %08X\n", v, a); c++; } }
+            continue; }
+        if (!strcmp(name, "troops")) {   /* debug: "troops <n>": spawn up to n waiting (dead) AI agents now, the game's own way (0x1F0B28) */
+            int c = 0; char pl = 0; sscanf(line, "%*s %c", &pl);
+            if (pl == '+') { extern int g_extra_troops; void unit_target_hook(uint32_t); void psp_trace_hook(uint32_t, void (*)(uint32_t)); static int hk;
+                if (!hk) { hk = 1; psp_trace_hook(0x001E13B4u, unit_target_hook); }
+                g_extra_troops = (int)strtol(strchr(line, '+') + 1, NULL, 10); fprintf(stderr, "troops: target +%d\n", g_extra_troops); continue; }
+            for (uint32_t a = 0x08800000u; a < 0x0A000000u && c < a1; a += 4) {
+                if (psp_read32(a) != 0x00422800u || (psp_read32(a + 4) >> 12) != 0xF4u || psp_read32(a + 0x3C) != 999u) continue;
+                const uint32_t u = game_call(0x001F0B28u, a, 0, 0); if (u) c++;
+                fprintf(stderr, "troops: agent %X team %u -> unit %08X id %X\n", psp_read32(a + 4), psp_read32(a + 0x84), u, psp_read32(a + 0x3C)); }
+            fprintf(stderr, "troops: %d spawned\n", c); continue; }
+        if (!strcmp(name, "agents")) { int c = 0;   /* debug (probe): AI agents (vt 0x422800): id, spawn point +0x3C, team +0x84, words */
+            for (uint32_t a = 0x08800000u; a < 0x0A000000u && c < 128; a += 4) if (psp_read32(a) == 0x00422800u && (psp_read32(a + 4) >> 12) == 0xF4u) { c++;
+                fprintf(stderr, "agent %08X:", a); for (uint32_t w = 0; w < 0xC0; w += 4) fprintf(stderr, " %X", psp_read32(a + w)); fprintf(stderr, "\n"); }
+            continue; }
+        if (!strcmp(name, "players")) {   /* debug (probe): player table 0xA1FFA0 (type +4, team +0x20, class +0x5C, unit at the vbase +4) */
+            const uint32_t b = psp_read32(0x00A1FFA0u), n = psp_read32(0x00A1FFA4u);
+            for (uint32_t k = 0; k < n && k < 4096; k++) for (uint32_t nd = psp_read32(b + 4 * k), g = 0; nd && g < 256; nd = psp_read32(nd + 4), g++) {
+                const uint32_t p = psp_read32(nd); if (psp_read8(nd + 8) || !p) continue; const uint32_t vb = p + psp_read32(psp_read32(p) - 0xC);
+                fprintf(stderr, "plr %08X vt %08X type %u team %u w17 %X w1a %X w20 %X w5c %X ent %08X\n", p, psp_read32(p), psp_read32(p + 4), psp_read32(p + 0x20), psp_read32(p + 0x5C), psp_read32(p + 0x68), psp_read32(p + 0x80), psp_read32(p + 0x5C), psp_read32(vb + 4)); }
+            continue; }
+        if (!strcmp(name, "tp")) {   /* debug: "tp <n>": teleport next to the n-th nearest live soldier; "tp x y z": to a point */
+            uint32_t soldier_near(int); float t[3]; FILE *tf;
+            if (sscanf(line, "%*s %f %f %f", &t[0], &t[1], &t[2]) != 3) { const uint32_t o = soldier_near((int)a1);
+                if (!o) { fprintf(stderr, "tp: no soldier %ld\n", a1); continue; }
+                t[0] = psp_read_f32(o + 0x338) + 1.5f; t[1] = psp_read_f32(o + 0x33C); t[2] = psp_read_f32(o + 0x340); }
+            if ((tf = fopen("teleport.cmd", "wb"))) { fprintf(tf, "%f %f %f", t[0], t[1], t[2]); fclose(tf); }
+            fprintf(stderr, "tp: %.2f %.2f %.2f\n", t[0], t[1], t[2]); continue; }
+        if (!strcmp(name, "freeze")) {   /* debug: "freeze 1 [fn]": skip AI controller update (non-player controllers) */
+            extern int g_freeze; extern uint32_t g_freeze_fn, g_freeze_fn2; void freeze_hook(uint32_t); void psp_trace_hook(uint32_t, void (*)(uint32_t));
+            unsigned fn = 0; if (sscanf(line, "%*s %*d %x", &fn) == 1) { static uint32_t hk[16]; int i = 0;   /* extra fn on top of the soldier update; "freeze 1 0" clears it */
+                while (i < 16 && hk[i] && hk[i] != fn) i++;
+                if (fn && i < 16 && !hk[i]) { hk[i] = fn; psp_trace_hook(fn, freeze_hook); }
+                g_freeze_fn2 = fn; }
+            if (!g_freeze_fn) { g_freeze_fn = 0x002104B4u; psp_trace_hook(g_freeze_fn, freeze_hook); }
+            g_freeze = (int)a1; fprintf(stderr, "freeze: %d fn %08X\n", g_freeze, g_freeze_fn); continue; }
+        if (!strcmp(name, "assist")) { psp_settings()->aim_assist = (int)a1; fprintf(stderr, "assist: %ld\n", a1); continue; }   /* debug: aim assist on/off without the menu */
+        if (!strcmp(name, "face")) {   /* debug: "face <n>": keep turning to the n-th nearest live soldier; "face -1" stops */
+            extern uint32_t g_face_obj; extern long g_face_until; uint32_t soldier_near(int);
+            extern float g_face_off; float off = 0; sscanf(line, "%*s %*d %f", &off); g_face_off = off * 0.0174533f;   /* "face <n> [degrees off]" */
+            g_face_obj = a1 < 0 ? 0 : soldier_near((int)a1); g_face_until = 0x7FFFFFFF;
+            { const char *at = strchr(line, '@'); unsigned ob = 0; if (at && sscanf(at + 1, "%x %f", &ob, &off) >= 1) { g_face_obj = ob; g_face_off = off * 0.0174533f; } }   /* "face @<soldier obj> [deg]" */
+            fprintf(stderr, "face: %08X\n", g_face_obj); continue; }
         if (!strcmp(name, "hero")) {   /* debug: local player object's hero-offer state (+272); "hero <n>" sets it */
             const uint32_t p = local_player();
             if (p && sscanf(line, "%*s %ld", &a1) == 1) psp_write32(p + 272, (uint32_t)a1);
             fprintf(stderr, "hero: player %08X state %d flags %08X\n", p, p ? (int)psp_read32(p + 272) : -1, p ? psp_read32(p + 140) : 0); continue; }
         if (!strcmp(name, "call")) { unsigned f = 0, x = 0, y = 0, z = 0; sscanf(line, "%*s %x %x %x %x", &f, &x, &y, &z);
             const uint32_t r = game_call(f, x, y, z); fprintf(stderr, "call: %08X(%08X, %08X, %08X) = %08X\n", f, x, y, z, r); continue; }
+        if (!strcmp(name, "watch")) { unsigned a = 0; sscanf(line, "%*s %x", &a); void psp_mem_watch_write(uint32_t); psp_mem_watch_write(a); fprintf(stderr, "watch: %08X\n", a); continue; }
+#endif
         if (!strcmp(name, "watchs")) { extern uint32_t g_player_soldier; void psp_mem_watch_write(uint32_t);
             psp_mem_watch_write(g_player_soldier + (uint32_t)a1); fprintf(stderr, "watch: soldier+%ld = %08X\n", a1, g_player_soldier + (uint32_t)a1); continue; }
         if (!strcmp(name, "help")) { help = 1; sscanf(line, "%*s %127s", name); }
@@ -446,6 +541,7 @@ static int hum_mapper(uint32_t m) {
  * its controller's mapper and turns them into angular velocity. The mouse
  * drives those channels with its own speed -- moving it turns the ship, at a
  * rate set by how fast it moves; still, the ship flies straight. */
+static float g_fly_seen[8];   /* dev: what the ship's channels 0-7 last read */
 static uint32_t g_fly_map; static long g_fly_frame = -100; static int g_fly_use, g_fly_board;
 static void flyer_hook(uint32_t addr) { (void)addr;
     const uint32_t ctl = psp_read32(psp_cpu.r[4] + 68), m = ctl ? psp_read32(ctl + 8) : 0;
@@ -524,6 +620,7 @@ static void ctl_get2(uint32_t addr) { (void)addr;
     const int fly = (m == g_fly_map || m == g_fly_map + 0x18u) && psp_game_frames - g_fly_frame <= 600 && !g_in_ui;
     if (getenv("SWBES_VEHDBG") && fly && ch == 6 && psp_game_frames - g_fly_frame > 2) fprintf(stderr, "flyer ch6 read off-update ra %08X\n", psp_read32(psp_cpu.r[29] + 8));
     if (fly && (long)ch == g_force_ch && psp_game_frames <= g_force_until) psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f);   /* debug force, ship */
+    if (fly && ch < 8) g_fly_seen[ch] = psp_read_f32(psp_read32(m + 16) + 4 * ch);   /* status "shipch" (the throttle comes from the PSP stick, before this) */
     /* Manned turrets (the ion cannon): their own controller, read from 0x2472xx-0x2477xx,
      * aiming on channels 0 / 1 like a ship. Steered the same way: mouse + WASD. */
     static long tur_frame = -100; psp_fire_r = fire_r;
@@ -600,7 +697,7 @@ static void ctl_get2(uint32_t addr) { (void)addr;
             was = t; }
         if (ch == 19 && tap) { tap = 0; psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f); }
         if (ch == 17 && t && psp_game_frames - down_at >= 20) psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f); }
-    if (fly && ch == 3 && (BIND_DOWN(B_JUMP) || aim_held())) psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f);   /* Space, or aim (LT / RMB, unused in a ship): boost */
+    if (fly && ch == 3 && (BIND_DOWN(B_F_BOOST) || aim_held())) { psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f); g_fly_seen[3] = 1.0f; }   /* Space, or aim (LT / RMB, unused in a ship): boost */
     if (ch < 2 && (fly || tur || gnd)) {
         static long took = -1; static float v[2];
         if (took != psp_game_frames) { took = psp_game_frames;
@@ -621,8 +718,8 @@ static void ctl_get2(uint32_t addr) { (void)addr;
          * While flying the window keeps WASD off the stick and puts the
          * throttle on Shift / Ctrl instead (psp_keys_fly). */
         if (!gnd && !walk) psp_keys_fly();   /* walker: WASD stay on the PSP stick (it drives) */
-        const float key = gnd ? 0.0f : ch == 0 ? (float)(BIND_DOWN(B_RIGHT) - BIND_DOWN(B_LEFT))
-                                  : (float)(BIND_DOWN(B_FWD) - BIND_DOWN(B_BACK));
+        const float key = gnd ? 0.0f : !fly ? (ch == 0 ? (float)(BIND_DOWN(B_RIGHT) - BIND_DOWN(B_LEFT)) : (float)(BIND_DOWN(B_FWD) - BIND_DOWN(B_BACK)))
+                                  : ch == 0 ? (float)(BIND_DOWN(B_F_RIGHT) - BIND_DOWN(B_F_LEFT)) : (float)(BIND_DOWN(B_F_UP) - BIND_DOWN(B_F_DOWN));   /* turret: the move keys */
         /* Right stick: these channels are turn rates, so the stick goes in as
          * one (curved, up to 1.5x a full PSP stick). The left stick is the
          * throttle here, through the PSP stick. */
@@ -635,10 +732,12 @@ static void ctl_get2(uint32_t addr) { (void)addr;
             return; }
         const float out = v[ch] + key + ps;
         if (out != 0.0f) psp_write_f32(psp_read32(m + 16) + 4 * ch, out);
+        if (fly) g_fly_seen[ch] = out;
         return;
     }
-    if (getenv("SWBES_HUMDBG") && m == g_hum_map && ch < 64) { static uint64_t seen;
-        if (!(seen >> ch & 1)) { seen |= 1ull << ch; fprintf(stderr, "hum read ch %u ra %08X caller %08X\n", ch, psp_cpu.r[31], psp_read32(psp_cpu.r[29] + 8)); } }
+    if (getenv("SWBES_HUMDBG") && m == g_hum_map && ch < 64) { static uint32_t seen[256]; const uint32_t key = ch << 24 ^ psp_read32(psp_cpu.r[29] + 8); int i = 0;
+        while (i < 256 && seen[i] && seen[i] != key) i++;
+        if (i < 256 && !seen[i]) { seen[i] = key; fprintf(stderr, "hum read ch %u ra %08X caller %08X f%ld\n", ch, psp_cpu.r[31], psp_read32(psp_cpu.r[29] + 8), psp_game_frames); } }
     if (getenv("SWBES_HUMDBG") && m == g_hum_map && ch < 64) { static uint64_t nz;
         const int on = psp_read_f32(psp_read32(m + 16) + 4 * ch) != 0.0f;
         if (on != (int)(nz >> ch & 1)) { nz ^= 1ull << ch; fprintf(stderr, "hum ch %u %s (%.2f) f%ld\n", ch, on ? "on" : "off", psp_read_f32(psp_read32(m + 16) + 4 * ch), psp_game_frames); } }
@@ -663,7 +762,11 @@ static void ctl_get2(uint32_t addr) { (void)addr;
         /* no diagonal normalising: the game's own stick gives (1, 1) on W+D */
         if (x != 0.0f || y != 0.0f) psp_write_f32(out, ch == 4 || ch == 30 ? y : x);
         return; }
-    if (ch == 10 && psp_game_frames <= g_jump_until) psp_write_f32(out, 1.0f);
+    /* Jump: 1 on one read per press, as the mapper's PSP L tap (0xB8310). Unread a frame
+     * later, it's dropped like on the PSP: plain soldiers don't read jump in the air, and
+     * a kept press jumped again on landing, short and slow. A second frame of 1 read as a
+     * second press: jump packs fired at once (#7). */
+    if (ch == 10 && g_jump_until >= 0) { if (psp_game_frames - g_jump_until <= 1) psp_write_f32(out, 1.0f); g_jump_until = -1; }
     if (ch == 7 && g_crouch_until >= 0) { g_crouch_until = -1; psp_write_f32(out, 1.0f); }   /* Ctrl: crouch toggle (moving sideways = roll) */
     /* Ctrl + direction: roll. The Standard scheme rolls on Circle tapped with a
      * stick direction (channels 11 left, 12 right, 13 / 14 stick y); the soldier
@@ -1372,14 +1475,14 @@ static const char *pc_key_name(uint32_t c) {
     case 0xE851: return bname(B_AIM);   /* zoom */
     case 0xE856: return bname(B_CYCLE2);   /* switch secondary */
     case 0xE85C: return bname(B_USE);   /* block / parry: use held */
-    case 0xE8C3: return bname(B_JUMP);   /* boost */
-    case 0xE8C5: return bname(B_CROUCH);   /* decelerate */
+    case 0xE8C3: return bname(B_F_BOOST);   /* boost */
+    case 0xE8C5: return bname(B_F_THR_DN);   /* decelerate */
     case 0xE8C9: return bname(B_AUTOPILOT);   /* autopilot */
     case 0xE8D3: return bname(B_TARGET);   /* acquire target */
     case 0xE854: return bname(B_SPRINT);    /* sprint */
     case 0xE855: return bname(B_CYCLE1);    /* switch weapon */
     case 0xE85A: return bname(B_CROUCH);     /* descend (crouch) */
-    case 0xE8C4: return g_text_thr ? bname(g_text_thr > 0 ? B_SPRINT : B_CROUCH) : bname(B_JUMP);   /* take off (boost); the throttle in the ship hints */
+    case 0xE8C4: return g_text_thr ? bname(g_text_thr > 0 ? B_F_THR_UP : B_F_THR_DN) : bname(B_F_BOOST);   /* take off (boost); the throttle in the ship hints */
     case 0xE858: case 0xE887: case 0xE8C6: case 0xE8D2:   /* take weapon, get out, exit vehicle / auto-dock, dock / transition */
         if (getenv("SWBES_VEHDBG") && c >= 0xE8C6) { static long at; if (psp_game_frames - at > 60) { at = psp_game_frames; fprintf(stderr, "prompt %04X f%ld\n", c, psp_game_frames); } }
         if (c == 0xE8D2 && getenv("SWBES_AUTOUSE")) { static int done; if (!done) { done = 1; g_use_pend = 1; fprintf(stderr, "autouse f%ld\n", psp_game_frames); } }   /* test: press use at the first transition prompt */
@@ -1432,14 +1535,14 @@ static int pc_key_cell(uint32_t c) {
     switch (c) {
     case 0xE848: return PG_RT;
     case 0xE84A: return bcell(B_JUMP);
-    case 0xE8C4: return g_text_thr ? PG_LSTICK : bcell(B_JUMP);   /* throttle in the ship hints: the stick, as on the PSP */
+    case 0xE8C4: return g_text_thr ? PG_LSTICK : bcell(B_F_BOOST);   /* throttle in the ship hints: the stick, as on the PSP */
     case 0xE8C5: return PG_LSTICK;
     case 0xE849: case 0xE88C: return bcell(B_THROW);
     case 0xE88B: return PG_RT;
     case 0xE851: return bcell(B_AIM);
     case 0xE856: return bcell(B_CYCLE2);
     case 0xE85C: return bcell(B_USE);
-    case 0xE8C3: return bcell(B_JUMP);
+    case 0xE8C3: return bcell(B_F_BOOST);
     case 0xE8C9: return bcell(B_AUTOPILOT);
     case 0xE8D3: return bcell(B_TARGET);
     case 0xE854: return bcell(B_SPRINT);
@@ -1474,7 +1577,7 @@ static const char *ctrl_label_key(const char *l) {
         { "(Double Tap) Zoom", -1, "RMB, +Wheel" }, { "(Double-Tap) Zoom", -1, "RMB, +Wheel" }, { "(Tap) Zoom", -1, "RMB, +Wheel" }, { "Zoom", -1, "RMB, +Wheel" },
         { "Zoom (Turret)", -1, "RMB" },
         { "Accelerate", -1, "W" }, { "Up - Accelerate", -1, "W" }, { "Decelerate", -1, "S" }, { "Down - Decelerate", -1, "S" },
-        { "Boost", B_JUMP }, { "Change Seat", B_SEAT },
+        { "Boost", B_F_BOOST }, { "Change Seat", B_SEAT },
         { "Leave Vehicle", B_USE }, { "(Tap) Leave Vehicle", B_USE }, { "Land Vehicle", B_USE },
         { "(Tap) Cycle Target", B_TARGET }, { "Cycle Target", B_TARGET }, { "(Hold) Roll Correct", B_TARGET }, { "Roll correct", B_TARGET },
         { "Left / Right - Roll", -1, "A / D" },
@@ -1520,11 +1623,22 @@ static void text_keys_hook(uint32_t addr) {
             psp_cpu.r[reg] = dst; return; }
     }
     if (src >= 0x08800000u && src < 0x0A000000u) {   /* title screen (drawn fading, so any colour): "Press START button" -- Cross (Enter) starts it too, and is what a PC player reaches for */
-        static const char T[] = "Press START button"; uint32_t i = 0;
-        for (; T[i]; i++) if (psp_read16(src + 2 * i) != (uint32_t)(unsigned char)T[i]) break;
-        if (!T[i] && !psp_read16(src + 2 * i)) {
-            uint16_t o[24]; int k = 0; for (const char *s = "Press "; *s; s++) o[k++] = (uint16_t)*s;
-            if (psp_pad_last()) o[k++] = (uint16_t)(PG_CODE + PG_A); else { int c = kc_index(g_bind[B_CONFIRM].name, strlen(g_bind[B_CONFIRM].name)); if (c >= 0) o[k++] = (uint16_t)(KC_CODE + c); else for (const char *s = g_bind[B_CONFIRM].name; *s; s++) o[k++] = (uint16_t)*s; }
+        /* Each language's title line (Latin-1), rewritten as prefix + key + suffix. */
+        static const struct { const char *text, *pre, *post; } T[] = {
+            { "Press START button",              "Press ",       "" },
+            { "Appuyez sur la touche START",     "Appuyez sur ", "" },
+            { "Pulsa el bot\xF3n START (inicio)", "Pulsa ",       "" },
+            { "START-Taste dr\xFC" "cken",       "",             " dr\xFC" "cken" },
+            { "Premi il tasto START",            "Premi ",       "" },
+        };
+        int m = -1;
+        for (int t = 0; t < (int)(sizeof T / sizeof T[0]) && m < 0; t++) { uint32_t i = 0;
+            for (; T[t].text[i]; i++) if (psp_read16(src + 2 * i) != (uint32_t)(unsigned char)T[t].text[i]) break;
+            if (!T[t].text[i] && !psp_read16(src + 2 * i)) m = t; }
+        if (m >= 0) {
+            uint16_t o[48]; int k = 0; for (const char *s = T[m].pre; *s; s++) o[k++] = (uint8_t)*s;
+            if (psp_pad_last()) o[k++] = (uint16_t)(PG_CODE + PG_A); else { int c = kc_index(g_bind[B_CONFIRM].name, strlen(g_bind[B_CONFIRM].name)); if (c >= 0) o[k++] = (uint16_t)(KC_CODE + c); else for (const char *s = g_bind[B_CONFIRM].name; *s && k < 36; s++) o[k++] = (uint16_t)*s; }
+            for (const char *s = T[m].post; *s; s++) o[k++] = (uint8_t)*s;
             o[k++] = 0; const uint32_t dst = 0x08720000u; for (int j = 0; j < k; j++) psp_write16(dst + 2u * (uint32_t)j, o[j]);
             psp_cpu.r[reg] = dst; return; }
     }
@@ -1579,8 +1693,8 @@ static void text_keys_hook(uint32_t addr) {
 static void throw_key(uint32_t addr) { (void)addr;
     con_run();
     static int sp_was;
-    const int sp = !g_in_ui && BIND_DOWN(B_JUMP);
-    if (sp && !sp_was && psp_game_frames - g_fly_frame > 2) g_jump_until = psp_game_frames + 1;   /* on foot: in a ship ch 10 is fire */
+    const int sp = BIND_DOWN(B_JUMP);   /* the edge on the key itself: Space that dismissed a popup doesn't jump once it closes */
+    if (sp && !sp_was && !g_in_ui && psp_game_frames - g_fly_frame > 2) g_jump_until = psp_game_frames;   /* on foot (in a ship ch 10 is fire); a jump read this frame or the next takes it */
     { static int c_was; const int c = !g_in_ui && BIND_DOWN(B_CROUCH);
       if (c && !c_was && psp_game_frames - g_fly_frame > 2) {   /* on foot; one-shot: the next read takes it */
         const float mx = move_x(), my = move_y(); const int x = mx < -0.5f ? -1 : mx > 0.5f, y = my < -0.5f ? -1 : my > 0.5f;
@@ -1647,38 +1761,116 @@ uint32_t g_player_soldier; static long g_soldier_frame = -100; static uint32_t g
  * +352, 999 = none); aim slowdown and shot aiming follow that target. With
  * aim assist off the player's soldier is told "none". */
 static uint32_t g_set_target_fn;
+/* Dev: every soldier seen lately. The first console "soldiers" hooks each method of the
+ * soldier class (vtable 0x425210); any soldier passing through one is noted. */
+uint32_t g_soldiers[128]; long g_soldier_seen[128];
+uint32_t g_face_obj, g_lock_cur; long g_face_until; float g_face_off;
+#ifdef PSPRECOMP_DEV
+static int soldier_live(uint32_t o) { return psp_read32(o + 0x3B8) != 0x7149F2CAu && psp_read32(o + 0x338) != 0x7149F2CAu; }   /* pooled soldiers sit at a huge position (+0x338 live, +0x3B8 a copy) */
+/* The n-th nearest live soldier to the player (0 = nearest), not the player. */
+uint32_t soldier_near(int n) {
+    extern uint32_t g_player_soldier; const uint32_t me = g_player_soldier; uint32_t used[128]; int nu = 0, i, j;
+    for (;;) { uint32_t best = 0; float bd = 1e30f;
+        for (i = 0; i < 128; i++) { const uint32_t o = g_soldiers[i]; if (!o || o == me || psp_game_frames - g_soldier_seen[i] > 60 || !soldier_live(o)) continue;
+            for (j = 0; j < nu && used[j] != o; j++) {} if (j < nu) continue;
+            const float dx = psp_read_f32(o + 0x338) - psp_read_f32(me + 0x3B8), dz = psp_read_f32(o + 0x340) - psp_read_f32(me + 0x3C0), d = dx * dx + dz * dz;
+            if (d < bd) { bd = d; best = o; } }
+        if (!best || nu == n) return best; used[nu++] = best; }
+}
+static void soldier_note(uint32_t addr) {
+    (void)addr; const uint32_t o = psp_cpu.r[4]; int i = 0, fr = -1;
+    if (o < 0x08800000u || o >= 0x0A000000u || psp_read32(o) != 0x00425210u) return;
+    for (; i < 128 && g_soldiers[i] != o; i++) if (fr < 0 && psp_game_frames - g_soldier_seen[i] > 60) fr = i;
+    if (i < 128) g_soldier_seen[i] = psp_game_frames; else if (fr >= 0) { g_soldiers[fr] = o; g_soldier_seen[fr] = psp_game_frames; }
+}
+void hooklog_fn(uint32_t addr) {
+    const uint32_t a = psp_cpu.r[4];
+    fprintf(stderr, "hook %08X r4 %08X [%08X %08X ... %08X %08X] r5 %08X r6 %08X ra %08X\n", addr, a, psp_read32(a), psp_read32(a + 4), psp_read32(a + 0x20), psp_read32(a + 0x5C), psp_cpu.r[5], psp_cpu.r[6], psp_cpu.r[31]);
+}
+int g_extra_troops;   /* console "troops +N": added to the game's AI unit target 0x1E13B4, so it creates and spawns more agents */
+void unit_target_hook(uint32_t addr) {
+    extern int psp_trace_skip; static int in; (void)addr;
+    if (!g_extra_troops || in) return;
+    in = 1; const uint32_t v = game_call(0x001E13B4u, psp_cpu.r[4], psp_cpu.r[5], psp_cpu.r[6]); in = 0;
+    psp_cpu.r[2] = v + (uint32_t)g_extra_troops; psp_trace_skip = 1;
+}
+int g_freeze; uint32_t g_freeze_fn, g_freeze_fn2;
+void freeze_hook(uint32_t addr) {
+    extern int psp_trace_skip; (void)addr; const uint32_t o = psp_cpu.r[4];
+    extern uint32_t g_player_soldier;
+    if (g_freeze && (addr == g_freeze_fn || addr == g_freeze_fn2) && ((psp_read32(o) == 0x00426E08u && psp_read32(o + 0x20) != 0x3E8u) || (psp_read32(o) == 0x00425210u && o != g_player_soldier) || (psp_read32(o) == 0x00422800u && (!g_player_soldier || psp_read32(o + 0x3C) != psp_read32(g_player_soldier + 0x434))))) psp_trace_skip = 1;   /* AI agents too, not the player's */
+}
+void soldier_scan_start(void) {
+    static int on; if (on) return; on = 1; void psp_trace_hook(uint32_t, void (*)(uint32_t)); int n = 0;
+    for (uint32_t s = 0; s < 0x400; s += 4) { const uint32_t fn = psp_read32(0x00425210u + s);
+        if (fn < 0x00010000u || fn >= 0x00400000u) continue;
+        int dup = 0; for (uint32_t t = 0; t < s; t += 4) if (psp_read32(0x00425210u + t) == fn) dup = 1;
+        if (!dup) { psp_trace_hook(fn, soldier_note); n++; } }
+    fprintf(stderr, "soldiers: hooked %d methods\n", n);
+}
+#endif
+/* The player's soldier, or a unit the player steers (a tank's gunner):
+ * those have an input mapper on their controller (+68 -> +8). */
+static int player_unit(uint32_t u) {
+    if (u == g_player_soldier) return 1;
+    if (psp_read32(u) == 0x00425210u) return 0;   /* other soldiers */
+    const uint32_t c = psp_read32(u + 68);
+    return c >= 0x08800000u && c < 0x0A000000u && psp_read32(c + 8) != 0;
+}
+/* Vehicle aim assist off: the fire routine (0x2D0A88, a0 = weapon,
+ * owner at +0x180) aims the shot at the owner's target at +0x108 instead of
+ * the crosshair whenever one is set (tank bolts bend onto enemies). */
+static void fire_aim_hook(uint32_t addr) {
+    (void)addr;
+    const uint32_t o = psp_read32(psp_cpu.r[4] + 0x180);
+    if (psp_settings()->veh_assist || !o || !player_unit(o)) return;
+    psp_write32(o + 0x108, 999);
+}
 static void set_target_hook(uint32_t addr) {
     (void)addr;
     if (getenv("SWBES_TGTDBG") && psp_cpu.r[4] == g_player_soldier && psp_cpu.r[5] != 999) { static uint32_t last; if (psp_cpu.r[5] != last) { last = psp_cpu.r[5]; fprintf(stderr, "soft lock: target %08X\n", last); } }
-    if (psp_cpu.r[4] != g_player_soldier || psp_settings()->aim_assist) return;
+    const uint32_t u = psp_cpu.r[4];
+    if ((psp_read32(u) == 0x00425210u ? psp_settings()->aim_assist : psp_settings()->veh_assist) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
     psp_cpu.r[5] = 999;
 }
-/* While firing, 0x275C98 takes another branch: it keeps its pick at sp+564,
- * hands it to SetTarget at 0x275F9C and then goes on using the local copy
- * (the recent-targets list at +368 that shot aiming reads). Clearing the
- * local pick there stops the shots bending toward it. */
+/* 0x275C98 keeps its pick at sp+564, hands it to SetTarget at 0x275FA0 and
+ * then goes on using the local copy (the recent-targets list at +368 that shot
+ * aiming and the yellow brackets read). Clearing the local pick there stops
+ * both. 0x275FA0, not 0x275F9C: 0x2761A8 jumps straight to it (#6). */
 static void soft_lock_pick_hook(uint32_t addr) {
     (void)addr;
-    if (psp_cpu.r[17] != g_player_soldier || psp_settings()->aim_assist) return;
-    if (getenv("SWBES_TGTDBG") && psp_read32(psp_cpu.r[29] + 564) != 999) fprintf(stderr, "soft lock: cleared fire pick %08X\n", psp_read32(psp_cpu.r[29] + 564));
+    const uint32_t u = psp_cpu.r[17];
+    if ((psp_read32(u) == 0x00425210u ? psp_settings()->aim_assist : psp_settings()->veh_assist) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
     psp_write32(psp_cpu.r[29] + 564, 999);
 }
+static float g_keep_pitch; static long g_keep_frame = -1;   /* keep_pitch_hook */
 static void mouse_look_hook(uint32_t addr) {
     (void)addr;
-    if (!g_set_target_fn) { g_set_target_fn = psp_read32(psp_read32(psp_cpu.r[4]) + 352);
-        void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(g_set_target_fn, set_target_hook);
-        fprintf(stderr, "soft lock: SetTarget %08X\n", g_set_target_fn);
-        void psp_trace_watch_label(uint32_t, void (*)(uint32_t)); psp_trace_watch_label(0x00275F9Cu, soft_lock_pick_hook); psp_trace_hook(0x00275F9Cu, soft_lock_pick_hook); }
-    if (getenv("SWBES_TGTDBG")) { static uint32_t last = 1; const uint32_t t = game_call(psp_read32(psp_read32(psp_cpu.r[4]) + 348), psp_cpu.r[4], 0, 0);
-        if (t != last) { last = t; fprintf(stderr, "soft lock: current %08X\n", t); } }
+    /* Each class the player controls (soldier, turret...) has its own SetTarget: hook every one seen. */
+    { static uint32_t fns[16]; int i = 0; const uint32_t fn = psp_read32(psp_read32(psp_cpu.r[4]) + 352);
+      void psp_trace_hook(uint32_t, void (*)(uint32_t));
+      while (i < 16 && fns[i] && fns[i] != fn) i++;
+      if (i < 16 && !fns[i]) { fns[i] = fn; psp_trace_hook(fn, set_target_hook); fprintf(stderr, "soft lock: SetTarget %08X\n", fn); } }
+    if (!g_set_target_fn) { g_set_target_fn = 1;
+        void psp_trace_hook(uint32_t, void (*)(uint32_t));
+        void psp_trace_watch_label(uint32_t, void (*)(uint32_t)); psp_trace_watch_label(0x00275FA0u, soft_lock_pick_hook); psp_trace_hook(0x00275FA0u, soft_lock_pick_hook); }
     if (psp_cpu.r[4] != g_player_soldier) { g_player_soldier = psp_cpu.r[4]; fprintf(stderr, "player soldier %08X\n", g_player_soldier); }
+    g_keep_pitch = psp_read_f32(psp_cpu.r[29] + 48); g_keep_frame = psp_game_frames;
+#ifdef PSPRECOMP_DEV
+    { static int on; if (!on) { on = 1; void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x00215A3Cu, soldier_note); } }   /* per-frame soldier method feeds g_soldiers */
+    g_lock_cur = psp_read32(psp_cpu.r[4]) == 0x00425210u ? game_call(psp_read32(0x00425210u + 348), psp_cpu.r[4], 0, 0) : 999;   /* status.txt "lock"; +348 is GetTarget on the soldier class only */
+    if (g_face_obj && psp_game_frames < g_face_until) {   /* console "face": turn to that soldier */
+        const float dx = psp_read_f32(g_face_obj + 0x3B8) - psp_read_f32(psp_cpu.r[4] + 0x3B8), dz = psp_read_f32(g_face_obj + 0x3C0) - psp_read_f32(psp_cpu.r[4] + 0x3C0);
+        (void)dx; (void)dz; }   /* turning is done with mouse input in the frame loop (face) */
+#endif
     g_soldier_frame = psp_game_frames; qm_board_tick();
     weapon_keys(psp_cpu.r[4]);
-    if (psp_game_frames - g_fly_frame <= 2) return;   /* piloting: the mouse steers the ship */
     const psp_settings_t *st = psp_settings();   /* PC settings menu (Esc / F1) */
     /* Aim assist off: a1 is the weapon whose assist tuning the step reads
-     * (all zero on sniper rifles); 0 takes the step's own early return. */
+     * (all zero on sniper rifles); 0 takes the step's own early return.
+     * Before the piloting return: hover tanks count as piloting too. */
     if (!st->aim_assist) psp_cpu.r[5] = 0;
+    if (psp_game_frames - g_fly_frame <= 2) return;   /* piloting: the mouse steers the ship */
     const float sens = 0.0025f * (float)st->sens_pct / 100.0f, inv = st->invert ? -1.0f : 1.0f;
     long dx, dy; psp_mouse_take(&dx, &dy);
     static LARGE_INTEGER t_last; float sy, sp; pad_aim(&sy, &sp, frame_dt(&t_last));   /* right stick */
@@ -1688,12 +1880,27 @@ static void mouse_look_hook(uint32_t addr) {
     psp_write_f32(yp, psp_read_f32(yp) + (float)dx * sens + sy);
     if (dy || sp != 0.0f) {
         psp_write_f32(pp, psp_read_f32(pp) - (float)dy * sens * inv + sp);
+        g_keep_pitch += -(float)dy * sens * inv + sp;
         /* The update applies pitch only while the soldier's manual-look timer
          * (+0x2D4) is running -- normally armed by stick/button pitch input,
          * tested before this hook runs -- else it auto-levels the view. Arm it
          * the same way (default hold time at 0x00411C34). */
         psp_write32(psp_cpu.r[4] + 0x2D4u, psp_read32(0x00411C34u));
     }
+}
+
+/* No auto-recenter on foot: the soldier update (0x00211A24) re-reads its view
+ * pitch each frame into 48($sp), then the aim step (0x002738A8) hands back a
+ * pitch delta that, with no look input, eases the view back to level. Called
+ * from 0x00213DF0 right after the clamp, this puts back the pitch from before
+ * the step plus our own mouse/stick input (clamped as the game does: f25/f26). */
+static void keep_pitch_hook(uint32_t addr) {
+    (void)addr;
+    if (psp_cpu.r[31] != 0x00213DF8u || psp_cpu.r[18] != g_player_soldier || g_keep_frame != psp_game_frames || psp_settings()->recenter) return;
+    float p = g_keep_pitch;
+    if (p < psp_cpu.f[25]) p = psp_cpu.f[25];
+    if (p > psp_cpu.f[26]) p = psp_cpu.f[26];
+    psp_write_f32(psp_cpu.r[29] + 48, p);
 }
 
 /* Mouse aim in vehicles. The vehicle input step (0x0020E85C, a0 = vehicle)
@@ -1754,16 +1961,21 @@ static void qm_strings(uint32_t a, int depth) {   /* print ASCII strings at / po
         else if (depth && p >= 0x00010000u && p != a) { fprintf(stderr, " +%02X[", o); qm_strings(p, depth - 1); fprintf(stderr, "]"); }
     }
 }
+void qm_strings_ext(uint32_t a, int depth) { qm_strings(a, depth); }
 static int qm_pick_map(void) {
     const char *e = getenv("SWBES_QM_MAP");
     const uint32_t lst = 0x005C7EDCu, cnt = psp_read32(lst + 16);
     int want = -1, era = -1, mode = -1, vr = -1;
-    if (e) sscanf(e, "%d,%d,%d,%d", &want, &era, &mode, &vr);
+    char code[8] = "";   /* or a map code: SWBES_QM_MAP=bspn,0,0 */
+    if (e && sscanf(e, "%d,%d,%d,%d", &want, &era, &mode, &vr) < 1)
+        sscanf(e, "%4[a-zA-Z],%d,%d,%d", code, &era, &mode, &vr);
     uint32_t node = psp_read32(lst), map = 0;
     for (uint32_t i = 0; node && i < cnt && i < 64; i++, node = psp_read32(node + 8)) {
         const uint32_t m = psp_read32(node);
         fprintf(stderr, "qm map %u: %08X", i, m); qm_strings(m, 1); fprintf(stderr, "\n");
-        if ((int)i == want) map = m;
+        int hit = code[0] != 0;
+        for (int k = 0; hit && k < 4; k++) hit = (psp_read8(psp_read32(m) + k) | 32) == (code[k] | 32);
+        if ((int)i == want || hit) { map = m; want = (int)i; }
     }
     if (!map) return 0;
     for (int er = 0; er < 5; er++) for (int mo = 0; mo < 2; mo++) {
@@ -1836,6 +2048,9 @@ static void ground_post(void) {
 static void body_move_hook(uint32_t addr) {   /* 0xE80C4 */
     (void)addr;
     const uint32_t b = psp_cpu.r[4];
+#ifdef PSPRECOMP_DEV
+    { extern int g_freeze, psp_trace_skip; if (g_freeze && g_pos_src && psp_game_frames - g_soldier_frame <= 3 && b != psp_read32(g_pos_src - 8)) { psp_trace_skip = 1; return; } }   /* debug freeze: other bodies stay put (on foot only: a vehicle the player drives keeps moving) */
+#endif
     if (!b || !g_pos_src || g_pos_so != g_player_soldier || b != psp_read32(g_pos_src - 8)) return;   /* the player soldier's body only (not a stale one after a respawn) */
     const float dy = psp_read_f32(b + 0x74);
     if (!(psp_read32(b + 0xF8) & 0x04000000u) || psp_read_f32(b + 0xB4) < 0.0f || dy < 0.0f || dy >= 0.006f) return;
@@ -1924,7 +2139,9 @@ static void page_tick(uint32_t addr) {
     if (armed == 2 && !g_player_soldier && f % 45 == 0 && !getenv("SWBES_QM_NOSPAWN")) {
         const char *cp = getenv("SWBES_QM_CP");
         static int team_done; const char *tm = getenv("SWBES_QM_TEAM");   /* SWBES_QM_TEAM=1: Right on the team page first (the other team) */
+        static int cls_left = -1; if (cls_left < 0) { const char *c = getenv("SWBES_QM_CLASS"); cls_left = c ? atoi(c) : 0; }   /* SWBES_QM_CLASS=<n>: Down n times first (class list) */
         if (tm && *tm == '1' && !team_done) { team_done = 1; psp_ctrl_pulse(0x0020u, 0, 6); }
+        else if (cls_left > 0) { cls_left--; psp_ctrl_pulse(0x0040u, 0, 6); }
         else if (!cp || !spawn_at((uint32_t)atoi(cp))) psp_ctrl_pulse(0x4000u, 0, 6); } }
     for (int i = 0; i < g_pgn; i++) if (g_pg[i] == p) { g_pg_frame[i] = f; return; }
     for (int i = 0; i < g_pgn; i++) if (g_pg_frame[i] < f - 2) { slot = i; break; }
@@ -2372,8 +2589,8 @@ int main(int argc, char **argv) {
     printf("SWBES -- module 0x%08X, entry 0x%08X, gp 0x%08X, %d constructors\n",
            m.base, m.entry, m.gp, m.nctors);
 
-    { void psp_trace_watch(uint32_t, void (*)(uint32_t)); psp_trace_watch(0x002738A8u, mouse_look_hook); }
-    { extern int psp_direct_play; psp_direct_play = 1; binds_load(); psp_key_remap = key_remap; binds_menu(); void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x0009ED20u, page_tick);
+    { void psp_trace_watch(uint32_t, void (*)(uint32_t)); psp_trace_watch(0x002738A8u, mouse_look_hook); void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x003895A0u, keep_pitch_hook); psp_trace_hook(0x00261970u, set_target_hook); psp_trace_hook(0x002D0A88u, fire_aim_hook); }   /* SetTarget of tank gunners (vtable 0x4297C8) */
+    { extern int psp_direct_play; psp_direct_play = 1; binds_load(); psp_key_remap = key_remap; psp_fly_throttle = fly_throttle; binds_menu(); void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x0009ED20u, page_tick);
     psp_trace_hook(0x0009E9E8u, page_input); psp_trace_hook(0x0001FE08u, cam_fov_hook);   psp_trace_hook(0x000F5988u, pos_src_hook); psp_trace_hook(0x00069AE0u, god_hook); psp_trace_hook(0x000E80C4u, body_move_hook); psp_trace_hook(0x0001FF60u, cam_fov_hook); psp_trace_hook(0x00133B30u, cam_proj_hook); psp_trace_hook(0x0002018Cu, w2s_hook); psp_trace_hook(0x0033D7A4u, entry_guard); psp_trace_hook(0x000A5044u, gui_flush); psp_trace_hook(0x0012C330u, throw_key); psp_trace_hook(0x000B73D0u, ctl_get); psp_trace_hook(0x001E8788u, upg_update); psp_trace_hook(0x001EBE00u, upg_setstate); psp_trace_hook(0x0020E85Cu, vehicle_aim_hook); psp_trace_hook(0x002364D4u, flyer_hook); psp_trace_hook(0x000B9170u, con_print); psp_trace_hook(0x000F0A10u, text_keys_hook); psp_trace_hook(0x0009CDBCu, text_keys_hook); psp_trace_hook(0x0012CD38u, movie_hook); psp_trace_hook(0x003380ECu, glyph_code_hook); psp_trace_hook(0x00045C60u, glyph_hash_hook);
     }
     psp_tex_post = tex_post;
@@ -2438,7 +2655,13 @@ int main(int argc, char **argv) {
 #ifdef PSPRECOMP_DEV
         /* ylog: while ylog.cmd exists, the soldier's height each frame (ms y) to ylog.txt (dev) */
         { static FILE *yl; static ULONGLONG yc; if (now_ms >= yc) { yc = now_ms + 200; FILE *f = fopen("ylog.cmd", "rb"); if (f) { fclose(f); if (!yl) yl = fopen("ylog.txt", "w"); } else if (yl) { fclose(yl); yl = NULL; } }
-          if (yl && g_player_soldier) fprintf(yl, "%llu %.4f\n", (unsigned long long)now_ms, psp_read_f32(g_player_soldier + 0x3BC)); }
+          if (yl && g_fly_obj && psp_game_frames - g_fly_frame <= 3) fprintf(yl, "%llu %.4f %.4f %.4f fly\n", (unsigned long long)now_ms, psp_read_f32(g_fly_obj + 0x134), psp_read_f32(g_fly_obj + 0x130), psp_read_f32(g_fly_obj + 0x138));   /* flying: the ship's position (its matrix, +0x100) */
+          else if (yl && g_player_soldier) fprintf(yl, "%llu %.4f %.4f %.4f\n", (unsigned long long)now_ms, psp_read_f32(g_player_soldier + 0x3BC), psp_read_f32(g_player_soldier + 0x3B8), psp_read_f32(g_player_soldier + 0x3C0)); }
+        if (g_god > 0 && g_player_soldier) {   /* god (dev): health lives on the unit (0x426E08, id = soldier+0x434), keep it full */
+            const uint32_t T = 0x005CBBC8u, tb = psp_read32(T), tn = psp_read32(T + 4), sid = psp_read32(g_player_soldier + 0x434), vo = psp_read32(0x00426E08u - 0xC);
+            for (uint32_t k = 0; k < tn && k < 4096; k++) for (uint32_t nd = psp_read32(tb + 4 * k), g = 0; nd && g < 256; nd = psp_read32(nd + 4), g++) {
+                const uint32_t u = psp_read32(nd); if (psp_read8(nd + 8) || psp_read32(u) != 0x00426E08u || psp_read32(u + psp_read32(0x00426E08u - 0x10) + 4) != sid) continue;
+                if (psp_read_f32(u + vo + 0x28) > 0.0f) psp_write_f32(u + vo + 0x28, psp_read_f32(u + vo + 0x2C)); } }
         /* teleport.cmd "x y z [yaw]" (dev): move the soldier's physics body (positions and bounds) by one delta */
         { FILE *tf = fopen("teleport.cmd", "rb"); float t[4];
           if (tf) { const int tn = fscanf(tf, "%f %f %f %f", &t[0], &t[1], &t[2], &t[3]); if (tn == 4) { g_tp_on = 90; g_tp[0] = t[3]; }   /* heading: turned to with mouse input (below) */
@@ -2452,6 +2675,9 @@ int main(int argc, char **argv) {
                       for (int j = 0; j < 2; j++) for (int m = 0; m < 2; m++) psp_write_f32(bd + box[j] + 8 * k + 4 * m, psp_read_f32(bd + box[j] + 8 * k + 4 * m) + d[k]); } }
               fclose(tf); remove("teleport.cmd"); } }
         /* teleport heading: mouse turns, each game frame, until the soldier's heading (*(so+0x48)+0xC4) is on target */
+        { extern uint32_t g_face_obj; extern float g_face_off;   /* console "face": keep turning (mouse) toward that soldier */
+          if (g_face_obj && g_player_soldier) { const float dx = psp_read_f32(g_face_obj + 0x338) - psp_read_f32(g_player_soldier + 0x3B8), dz = psp_read_f32(g_face_obj + 0x340) - psp_read_f32(g_player_soldier + 0x3C0);
+              if (fabsf(dx) < 1e6f && fabsf(dz) < 1e6f) { g_tp[0] = atan2f(dx, dz) + g_face_off; g_tp_on = 2; } } }
         { static long tpf = -1; void psp_mouse_inject(long, long);
           if (g_tp_on > 0 && g_player_soldier && psp_game_frames != tpf) { tpf = psp_game_frames;
               float e = g_tp[0] - psp_read_f32(psp_read32(g_player_soldier + 0x48) + 0xC4); while (e > 3.14159265f) e -= 6.2831853f; while (e < -3.14159265f) e += 6.2831853f;
@@ -2489,12 +2715,20 @@ int main(int argc, char **argv) {
                 const char *mode = gf - g_fly_frame <= 3 ? "fly" : gf - g_soldier_frame <= 3 ? "foot" : "none";
                 fprintf(sf, "altctl %u %u\nframe %ld\nmode %s\nui %d\nsoldier %08X\nflyer_map %08X\nfly_obj %08X\npage %08X\nfocus %08X\nhum_map %08X\n",
                         psp_read32(0x005C85D0u), psp_read32(0x005C85D0u + 28), gf, mode, g_in_ui, g_player_soldier, g_fly_map, g_fly_obj, g_last_page, g_last_page ? psp_read32(g_last_page + 0xA0) : 0, g_hum_map);
+                if (gf - g_fly_frame <= 3 && g_fly_obj)   /* flying: the ship's position (its matrix, +0x100) */
+                    fprintf(sf, "ship %llu %.3f %.3f %.3f\n", (unsigned long long)now_ms, psp_read_f32(g_fly_obj + 0x130), psp_read_f32(g_fly_obj + 0x134), psp_read_f32(g_fly_obj + 0x138));
+                if (gf - g_fly_frame <= 3)   /* what the ship's controls read: yaw pitch boost ch4 ch5 (throttle) */
+                    fprintf(sf, "shipch %.2f %.2f %.2f %.2f %.2f\n", g_fly_seen[0], g_fly_seen[1], g_fly_seen[3], g_fly_seen[4], g_fly_seen[5]);
                 if (g_player_soldier) { const uint32_t so = g_player_soldier;   /* walking: position, a flag that toggles on the ground, ground normal(?) */
                     fprintf(sf, "pos %.3f %.3f %.3f f2d0 %u n %.3f %.3f %.3f v2d4 %.4f wasd %d%d%d%d\n", psp_read_f32(so + 0x3B8), psp_read_f32(so + 0x3BC), psp_read_f32(so + 0x3C0),
                             psp_read32(so + 0x2D0), psp_read_f32(so + 0x268), psp_read_f32(so + 0x26C), psp_read_f32(so + 0x270), psp_read_f32(so + 0x2D4),
                             GetAsyncKeyState('W') < 0, GetAsyncKeyState('A') < 0, GetAsyncKeyState('S') < 0, GetAsyncKeyState('D') < 0); }
                 fprintf(sf, "phys dt %.6f acc %.6f step %.6f prev %.6f flag %u\n", psp_read_f32(0x0045FE20u), psp_read_f32(0x004968A0u), psp_read_f32(0x004968B8u), psp_read_f32(0x004968BCu), psp_read8(0x004968C8u));   /* physics step accumulator (0x0D4F58) */
                 fprintf(sf, "possrc %08X mtx %08X\n", g_pos_src, g_pos_mtx);
+                { extern uint32_t g_lock_cur, g_face_obj; float fd = -1;
+                  if (g_face_obj && g_player_soldier) { const float dx = psp_read_f32(g_face_obj + 0x338) - psp_read_f32(g_player_soldier + 0x3B8), dz = psp_read_f32(g_face_obj + 0x340) - psp_read_f32(g_player_soldier + 0x3C0); fd = sqrtf(dx * dx + dz * dz); }
+                  int rn = 0; for (uint32_t p = g_player_soldier ? psp_read32(g_player_soldier + 0x170) : 0; p && rn < 99; p = psp_read32(p)) rn++;
+                  fprintf(sf, "lock %08X face %08X %.1f recent %d\n", g_lock_cur, g_face_obj, fd, rn); }   /* soft-lock target (3E7 none); console "face" */
                 if (g_pos_src) { const uint32_t bd = psp_read32(g_pos_src - 8);   /* physics body: sleep timer, flags (bit0 asleep), sleep thresholds */
                     fprintf(sf, "body %08X sleept %.4f flags %08X c %.5f %.5f %.5f\n", bd, psp_read_f32(bd + 352), psp_read32(bd + 248), psp_read_f32(0x0040F33Cu), psp_read_f32(0x0040F340u), psp_read_f32(0x0040F344u)); }
                 fprintf(sf, "yaw %.4f fwd %.3f %.3f\n", g_player_soldier ? psp_read_f32(psp_read32(g_player_soldier + 0x48) + 0xC4) : 0.0f, g_pos_src ? psp_read_f32(g_pos_src + 12) : 0.0f, g_pos_src ? psp_read_f32(g_pos_src + 20) : 0.0f);

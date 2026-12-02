@@ -47,9 +47,9 @@ Dump a live mapper: `status.txt` has `hum_map` / `flyer_map`, then
 
 | Ch | Action | PSP (Alternate) | PC |
 |---|---|---|---|
-| 0, 1 | yaw / pitch | face buttons | mouse + WASD |
-| 3 | boost | L hold | `jump` Space, or `aim` (RMB / LT, unused in ships) |
-| 4, 5 | throttle | stick | Shift / Ctrl |
+| 0, 1 | yaw / pitch | face buttons | mouse, `ship_turn_left` / `ship_turn_right` A / D, `ship_nose_up` / `ship_nose_down` W / S |
+| 3 | boost | L hold | `ship_boost` Space, or `aim` (RMB / LT, unused in ships) |
+| 4, 5 | throttle | stick | `ship_throttle_up` Shift / `ship_throttle_down` Ctrl |
 | 6 | land / get out | up tap | `use` E |
 | 7 | climb towards the region's exit (sets ship +724; throttle cancels it). Not the transition | - | unbound |
 | 8 | change seat | left tap | `change_seat` V |

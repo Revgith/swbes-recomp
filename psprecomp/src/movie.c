@@ -168,7 +168,9 @@ int psp_movie_play(const char *path) {
     free(es);
     sub_cue cue[64]; uint8_t *subtxt = NULL; const int ncue = load_subs(path, lang, cue, 64, &subtxt); const wchar_t *cur_sub = NULL;
     char tmp[MAX_PATH]; { char td[MAX_PATH]; GetTempPathA(sizeof td, td); snprintf(tmp, sizeof tmp, "%spsprecomp_movie_%lu.264", td, GetCurrentProcessId()); }
-    { uint8_t *v = demux(file, n, 0xE0, 0, &vn); FILE *w = v && vn ? fopen(tmp, "wb") : NULL; if (w) { fwrite(v, 1, vn, w); fclose(w); } else vn = 0; free(v); }
+    { uint8_t *v = demux(file, n, (uint8_t)(0xE0 + ch), 0, &vn);   /* one video per language too (on-screen text), same order */
+      if (v && !vn && ch) { free(v); v = demux(file, n, 0xE0, 0, &vn); }
+      FILE *w = v && vn ? fopen(tmp, "wb") : NULL; if (w) { fwrite(v, 1, vn, w); fclose(w); } else vn = 0; free(v); }
     free(file);
     if (!vn) { fprintf(stderr, "movie: no video in %s\n", psp_logpath(path)); free(pcm); return 0; }
     fprintf(stderr, "movie: %s, audio %.1f s\n", psp_logpath(path), nfr / 44100.0);

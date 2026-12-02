@@ -7,12 +7,12 @@ param([string]$Version)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Version) { $Version = (Get-Content "$root\VERSION" -TotalCount 1).Trim() }
-$b = Join-Path $root "build"
-foreach ($f in "swbes.exe", "ebootdec.exe") { if (-not (Test-Path "$b\$f")) { throw "build\$f missing: run scripts\build.ps1 first" } }
+$b = Join-Path $root "build-rel"   # release build dir (-DPSPRECOMP_DEV=OFF), so build\ stays a dev build
+foreach ($f in "swbes.exe", "ebootdec.exe") { if (-not (Test-Path "$b\$f")) { throw "build-rel\$f missing: cmake --build build-rel first" } }
 # A stale exe would ship under the new number: it must carry this version.
-if (-not (Select-String -Path "$b\swbes.exe" -Pattern "v$Version" -SimpleMatch -Quiet)) { throw "build\swbes.exe is not version ${Version}: rebuild first" }
+if (-not (Select-String -Path "$b\swbes.exe" -Pattern "v$Version" -SimpleMatch -Quiet)) { throw "build-rel\swbes.exe is not version ${Version}: rebuild first" }
 # Debug-only code does not ship (RELEASING.md): the exe must be built without PSPRECOMP_DEV.
-if (Select-String -Path "$b\swbes.exe" -Pattern "psprecomp dev harness build" -SimpleMatch -Quiet) { throw "build\swbes.exe is a dev build: configure with -DPSPRECOMP_DEV=OFF and rebuild" }
+if (Select-String -Path "$b\swbes.exe" -Pattern "psprecomp dev harness build" -SimpleMatch -Quiet) { throw "build-rel\swbes.exe is a dev build: configure build-rel with -DPSPRECOMP_DEV=OFF" }
 
 $name = "swbes-$Version"
 $dist = Join-Path $root "dist"
@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force "$out\game_data", "$out\docs", "$out\license
 Copy-Item "$b\swbes.exe", "$b\ebootdec.exe" $out
 if (Test-Path "$b\ffmpeg.exe") { Copy-Item "$b\ffmpeg.exe" $out } else { Write-Warning "no ffmpeg.exe: movies will be skipped" }
 Copy-Item "$root\game_data\README.txt" "$out\game_data"
-Copy-Item "$root\README.md", "$root\LICENSE", "$root\THIRD_PARTY.md", "$root\CHANGELOG.md" $out
+Copy-Item "$root\README.md", "$root\LICENSE", "$root\THIRD_PARTY.md" $out
 Copy-Item "$root\games\swbes\CONTROLS.md", "$root\games\swbes\MODDING.md" "$out\docs"
 Copy-Item "$root\games\swbes\mods" "$out\game_data" -Recurse   # bundled mods (game_data is where the game runs); on=0 in mod.ini keeps one off until switched on
 Copy-Item "$root\psprecomp\LICENSE" "$out\licenses\psprecomp-LICENSE.txt"

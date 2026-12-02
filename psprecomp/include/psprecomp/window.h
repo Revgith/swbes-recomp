@@ -63,7 +63,9 @@ typedef struct {
     int veh_sens;     /* vehicle aim (ships, tanks, turrets, walkers), percent, on top of the mouse / stick one */
     int widescreen;   /* fill a window wider than 16:9: a wider view, the HUD kept to its shape */
     int language;     /* the PSP system language the game is told: 1 English, 2 French, 3 Spanish, 4 German, 5 Italian */
-    int subtitles;    /* cutscene subtitles */} psp_settings_t;
+    int subtitles;    /* cutscene subtitles */
+    int recenter;     /* camera eases back to level on its own; 0 = stays where aimed */
+    int veh_assist;   /* vehicle aim assist: shots go to the locked target, not the crosshair; 0 = off */} psp_settings_t;
 /* Widescreen: the shown picture's width over the PSP's 480:272 one (1 = the PSP's). The
  * game layer widens its camera by it; through-mode (HUD) draws are narrowed by it. */
 extern volatile float psp_wide;
@@ -117,6 +119,7 @@ void psp_ui_esc_start(int on);   /* a menu with only prompts (a map): Esc presse
 /* Set by a game layer: the key bound to the window's default key vk (W, A, S, D, Q, E, R, F, P,
  * Tab, Enter, Esc, arrows, Shift, Ctrl); 0 = unbound. NULL: the defaults. */
 extern int (*psp_key_remap)(int vk);
+extern int (*psp_fly_throttle)(void);   /* flying: -1 throttle up, 1 down; unset: Shift / Ctrl */
 /* Key binds a game layer keeps in settings.ini [keys], for the PC menu's
  * Controls page: listed, rebound by pressing a key or mouse button, written
  * back (the game layer reloads the file). Key names: a letter or digit,
@@ -125,7 +128,8 @@ extern int (*psp_key_remap)(int vk);
 enum { PSP_BIND_MENU = 1,    /* a menu bind: Space and Backspace already select / back there */
        PSP_BIND_WHEEL = 2,   /* may take the mouse wheel */
        PSP_BIND_SPACE = 4,   /* menu bind that may take Space anyway (it is select) */
-       PSP_BIND_BKSP = 8 };  /* menu bind that may take Backspace anyway (it is back) */
+       PSP_BIND_BKSP = 8,    /* menu bind that may take Backspace anyway (it is back) */
+       PSP_BIND_FLY = 16 };  /* a starfighter bind: may share keys with on-foot ones */
 typedef struct { const char *id, *label, *def; int flags;
                  const char *paddef; /* pad button in [pad] (psp_pad_bind_name), "None"; NULL: no pad bind */ } psp_bind_t;
 void psp_binds_set(const psp_bind_t *b, int n);

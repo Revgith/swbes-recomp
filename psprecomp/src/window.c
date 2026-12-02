@@ -81,6 +81,7 @@ void psp_keys_foot(void) { g_foot_keys = psp_game_frames; }
  * F = Triangle, Q/E = L/R, Enter = Start (in play), P = Start, Tab/Backspace = Select, F1 = PC settings.
  * Those are defaults: a game layer may rebind each through psp_key_remap. */
 int (*psp_key_remap)(int vk);
+int (*psp_fly_throttle)(void);   /* flying: -1 throttle up, 1 down (game layer binds); unset: Shift / Ctrl */
 /* Errors for the player (psp_error): grouped by source, each line shown for
  * its own time. Any thread may post; the window thread draws. */
 enum { NERR = 16, ERR_PER_SRC = 4 };   /* past ERR_PER_SRC live lines a source counts the rest as "more" */
@@ -140,8 +141,8 @@ static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     int x = 0, y = 0;
     if (psp_game_frames - g_foot_keys <= 3) {   /* on foot: the game layer moves the soldier from WASD itself */
     } else if (psp_game_frames - g_fly_keys <= 3) {     /* flying: WASD steer (game layer), Shift/Ctrl throttle */
-        if (kd(VK_SHIFT)) y--;
-        if (kd(VK_CONTROL)) y++;
+        if (psp_fly_throttle) y += psp_fly_throttle();
+        else { if (kd(VK_SHIFT)) y--; if (kd(VK_CONTROL)) y++; }
     } else {
         if (kd('A')) x--;
         if (kd('D')) x++;
@@ -320,14 +321,14 @@ static uint32_t pad(uint8_t *ax, uint8_t *ay) {
 
 /* ---- PC settings (see window.h) ------------------------------------- */
 static psp_settings_t g_set;
-static const psp_settings_t g_def = { 60, 100, 0, 100, 0, 0, 0, 0, 0, 1, 0, 100, 0, 1, 1, 100, 1, 1, 1 };
+static const psp_settings_t g_def = { 60, 100, 0, 100, 0, 0, 0, 0, 0, 1, 0, 100, 0, 1, 1, 100, 1, 1, 1, 1, 1 };
 static const char *ini_path(void) {
     static char p[MAX_PATH];
     if (!p[0]) { GetCurrentDirectoryA(MAX_PATH - 16, p); strcat(p, "\\settings.ini"); }
     return p;
 }
 const char *psp_ini_path(void) { return ini_path(); }
-#define SET_FIELDS(X) X(fps) X(sens_pct) X(invert) X(volume) X(smooth) X(fullscreen) X(show_fps) X(tex_filter) X(ui_filter) X(aim_assist) X(res_scale) X(pad_sens) X(prompts) X(filter) X(filter_blur) X(veh_sens) X(widescreen) X(language) X(subtitles)
+#define SET_FIELDS(X) X(fps) X(sens_pct) X(invert) X(volume) X(smooth) X(fullscreen) X(show_fps) X(tex_filter) X(ui_filter) X(aim_assist) X(res_scale) X(pad_sens) X(prompts) X(filter) X(filter_blur) X(veh_sens) X(widescreen) X(language) X(subtitles) X(recenter) X(veh_assist)
 psp_settings_t *psp_settings(void) {
     static volatile LONG loaded;
     if (!loaded) {
@@ -384,7 +385,7 @@ int ui_pad_clash(int i) {
     if (!g_binds[i].paddef || !_stricmp(g_pval[i], "None")) return -1;
     for (int j = 0; j < g_nbinds; j++)   /* defaults that share a button (used in different modes) are no clash */
         if (j != i && g_binds[j].paddef && !_stricmp(g_pval[i], g_pval[j]) && _stricmp(g_binds[i].paddef, g_binds[j].paddef)
-            && (g_binds[i].flags & PSP_BIND_MENU) == (g_binds[j].flags & PSP_BIND_MENU)) return j;
+            && (g_binds[i].flags & (PSP_BIND_MENU | PSP_BIND_FLY)) == (g_binds[j].flags & (PSP_BIND_MENU | PSP_BIND_FLY))) return j;
     return -1;
 }
 /* A pad button pressed while bind i waits for one. */
@@ -428,7 +429,7 @@ static void key_name(int vk, char *s, size_t n) {
 /* The other bind of the same kind (play / menu) on the same key, or -1. */
 int ui_bind_clash(int i) {
     for (int j = 0; j < g_nbinds; j++)
-        if (j != i && !_stricmp(g_bval[i], g_bval[j]) && (g_binds[i].flags & PSP_BIND_MENU) == (g_binds[j].flags & PSP_BIND_MENU)) return j;
+        if (j != i && !_stricmp(g_bval[i], g_bval[j]) && (g_binds[i].flags & (PSP_BIND_MENU | PSP_BIND_FLY)) == (g_binds[j].flags & (PSP_BIND_MENU | PSP_BIND_FLY))) return j;
     return -1;
 }
 /* A key pressed while bind i waits: refuse what the window keeps, else write it. */
@@ -801,6 +802,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYDOWN:
         if (g_menu && ui_capt >= 0) { bind_take(h, ui_capt, (int)wp); return 0; }   /* Alt, F10 */
         if (wp == VK_RETURN) { g_set.fullscreen ^= 1; apply_fullscreen(h); psp_settings_save(); return 0; }
+        return DefWindowProcA(h, msg, wp, lp);   /* Alt+F4 */
+    case WM_SYSCHAR: return 0;   /* Alt + a key: no beep */
+    case WM_SYSCOMMAND:   /* Alt is bindable: no window-menu mode on its release, no system menu on Alt+Space */
+        if ((wp & 0xFFF0) == SC_KEYMENU) return 0;
         return DefWindowProcA(h, msg, wp, lp);
     case WM_KEYDOWN:
         g_pad_last = 0;
