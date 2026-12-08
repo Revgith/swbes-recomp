@@ -173,6 +173,7 @@ static int seat_take(void) { if (psp_game_frames - g_seat_pend > 10) return 0; g
 enum { B_JUMP, B_SPRINT, B_CROUCH, B_EQUIP, B_THROW, B_USE, B_CYCLE2, B_SEAT, B_TARGET, B_STUNT, B_AUTOPILOT, B_W1, B_W2, B_W3, B_W4, B_W5, B_HERO_YES, B_HERO_NO,
        B_FWD, B_BACK, B_LEFT, B_RIGHT, B_FIRE, B_AIM, B_CYCLE1,   /* movement, mouse buttons, next weapon */
        B_RECENTER, B_TSEARCH, B_WACTION, B_SPRINT_TOG, B_PREVW, B_THOLD, B_AIM_TOG,   /* PSP actions with no default key (None) */
+       B_V_BOOST,   /* ground vehicles (#7) */
        B_F_UP, B_F_DOWN, B_F_LEFT, B_F_RIGHT, B_F_THR_UP, B_F_THR_DN, B_F_BOOST,   /* starfighters (#7) */
        B_PAUSE, B_SELECT, B_CONFIRM, B_CANCEL, B_TAB_L, B_TAB_R, B_MENU_X, B_MENU_Y, B_NAV_UP, B_NAV_DOWN, B_NAV_LEFT, B_NAV_RIGHT,   /* menus */
        B_COUNT };
@@ -183,6 +184,7 @@ static struct { const char *id, *def; int vk; char name[16]; } g_bind[B_COUNT] =
     { "hero_accept", "Y" }, { "hero_decline", "N" },
     { "forward", "W" }, { "back", "S" }, { "left", "A" }, { "right", "D" }, { "fire", "LMB" }, { "aim", "RMB" }, { "next_weapon", "Wheel" },
     { "recenter_camera", "None" }, { "target_search", "None" }, { "weapon_action", "R" }, { "sprint_toggle", "None" }, { "prev_weapon", "None" }, { "target_hold", "None" }, { "aim_toggle", "None" },
+    { "vehicle_boost", "Space" },
     { "ship_nose_up", "W" }, { "ship_nose_down", "S" }, { "ship_turn_left", "A" }, { "ship_turn_right", "D" },
     { "ship_throttle_up", "Shift" }, { "ship_throttle_down", "Ctrl" }, { "ship_boost", "Space" },
     { "pause", "P" }, { "select", "Tab" }, { "menu_confirm", "Enter" }, { "menu_back", "Esc" }, { "menu_tab_left", "Q" }, { "menu_tab_right", "E" },
@@ -215,8 +217,11 @@ static void bind_note(const char *fmt, ...) {
 }
 static const unsigned g_pad_def[B_COUNT]; static unsigned g_pad_of[B_COUNT];   /* below */
 #define BIND_FLY(b) ((b) >= B_F_UP && (b) <= B_F_BOOST)
-/* Ship binds came after the on-foot ones they used to share: an ini without them takes those. */
-static int fly_from(int b) { static const int F[] = { B_FWD, B_BACK, B_LEFT, B_RIGHT, B_SPRINT, B_CROUCH, B_JUMP }; return F[b - B_F_UP]; }
+/* What a ground vehicle seat reads besides its boost: drive, fire, aim, missiles, get out, change seat. */
+#define BIND_GND(b) (((b) >= B_FWD && (b) <= B_AIM) || (b) == B_THROW || (b) == B_USE || (b) == B_SEAT || (b) == B_AIM_TOG)
+/* Ship binds and vehicle boost came after the on-foot ones they used to share: an ini without them takes those (-1: none). */
+static int bind_from(int b) { static const int F[] = { B_FWD, B_BACK, B_LEFT, B_RIGHT, B_SPRINT, B_CROUCH, B_JUMP };
+    return b == B_V_BOOST ? B_JUMP : BIND_FLY(b) ? F[b - B_F_UP] : -1; }
 /* Every action takes a pad button ([pad]); the sticks move and aim as well. */
 static int pad_bindable(int b) { (void)b; return 1; }
 /* settings.ini written by an older release keeps that release's defaults.
@@ -245,7 +250,7 @@ static void binds_load(void) {
     for (int i = 0; i < B_COUNT; i++) {
         if (!pad_bindable(i)) { g_pad_of[i] = 0; continue; }
         GetPrivateProfileStringA("pad", g_bind[i].id, "", v, sizeof v, ini);
-        if (!v[0] && i == B_F_BOOST) { GetPrivateProfileStringA("pad", g_bind[B_JUMP].id, "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("pad", g_bind[i].id, v, ini); }
+        if (!v[0] && bind_from(i) == B_JUMP) { GetPrivateProfileStringA("pad", g_bind[B_JUMP].id,   /* the boosts; ship steering is the sticks */ "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("pad", g_bind[i].id, v, ini); }
         if (!v[0]) WritePrivateProfileStringA("pad", g_bind[i].id, psp_pad_bind_name(g_pad_def[i]), ini);
         g_pad_of[i] = v[0] ? psp_pad_bind_parse(v) : g_pad_def[i];
         if (v[0] && !g_pad_of[i] && _stricmp(v, "None")) { bind_note("Unknown pad button \"%s\" for %s: using %s", v, g_bind[i].id, psp_pad_bind_name(g_pad_def[i])); g_pad_of[i] = g_pad_def[i]; } }
@@ -255,10 +260,9 @@ static void binds_load(void) {
         for (int i = 0; i < 12; i++) psp_pad_map[i] = g_pad_of[M[i]]; }
     for (int i = 0; i < B_COUNT; i++) {
         GetPrivateProfileStringA("keys", g_bind[i].id, "", v, sizeof v, ini);
-        if (!v[0] && BIND_FLY(i)) { GetPrivateProfileStringA("keys", g_bind[fly_from(i)].id, "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("keys", g_bind[i].id, v, ini); }
+        if (!v[0] && bind_from(i) >= 0) { GetPrivateProfileStringA("keys", g_bind[bind_from(i)].id, "", v, sizeof v, ini); if (v[0]) WritePrivateProfileStringA("keys", g_bind[i].id, v, ini); }
         if (!v[0]) WritePrivateProfileStringA("keys", g_bind[i].id, g_bind[i].def, ini);
-        g_bind[i].vk = v[0] ? key_parse(v, g_bind[i].name) : 0;
-        if (!_stricmp(v[0] ? v : g_bind[i].def, "None")) { strcpy(g_bind[i].name, "None"); g_bind[i].vk = 0; continue; }   /* unbound */
+        g_bind[i].vk = v[0] ? key_parse(v, g_bind[i].name) : 0;        if (!_stricmp(v[0] ? v : g_bind[i].def, "None")) { strcpy(g_bind[i].name, "None"); g_bind[i].vk = 0; continue; }   /* unbound */
         {   /* keys the window layer keeps: F1 opens the PC menu; in menus Space selects and Backspace backs out */
             const int vk = g_bind[i].vk, menu = i >= B_PAUSE;
             if (vk == VK_F1 || (menu && vk == VK_SPACE && i != B_CONFIRM) || (menu && vk == VK_BACK && i != B_CANCEL) || (menu && VK_IS_WHEEL(vk))) {
@@ -269,7 +273,8 @@ static void binds_load(void) {
             g_bind[i].vk = key_parse(g_bind[i].def, g_bind[i].name); } }
     for (int i = 0; i < B_COUNT; i++) for (int j = i + 1; j < B_COUNT; j++)   /* one key, two actions in the same mode (play / menus) */
         if (g_bind[i].vk && g_bind[i].vk == g_bind[j].vk && (i >= B_PAUSE) == (j >= B_PAUSE) && BIND_FLY(i) == BIND_FLY(j)
-            && !(i == B_AUTOPILOT && j == B_WACTION))   /* starfighter only / on foot only */
+            && !(i == B_AUTOPILOT && j == B_WACTION)   /* starfighter only / on foot only */
+            && (i != B_V_BOOST || BIND_GND(j)) && (j != B_V_BOOST || BIND_GND(i)))   /* ground vehicle only: against what a tank also reads */
             bind_note("%s is bound to both %s and %s", g_bind[i].name, g_bind[i].id, g_bind[j].id);
 }
 /* The F1 menu's Controls page: every bind, in an order a player reads. */
@@ -278,15 +283,15 @@ static void binds_menu(void) {
     static const char *const H[] = { "On foot", "Vehicles", "Starfighters", "Menus" };
     static const struct { int b; const char *label; int flags; } L[] = {
         { B_FWD, "Move forward", HEAD }, { B_BACK, "Move back" }, { B_LEFT, "Move left" }, { B_RIGHT, "Move right" },
-        { B_JUMP, "Jump / vehicle boost" }, { B_SPRINT, "Sprint" }, { B_SPRINT_TOG, "Sprint (toggle)" }, { B_CROUCH, "Crouch" },
+        { B_JUMP, "Jump" }, { B_SPRINT, "Sprint" }, { B_SPRINT_TOG, "Sprint (toggle)" }, { B_CROUCH, "Crouch" },
         { B_FIRE, "Fire" }, { B_AIM, "Aim / zoom" }, { B_AIM_TOG, "Aim / zoom (toggle)" }, { B_CYCLE1, "Next weapon" }, { B_THROW, "Secondary fire" },
-        { B_CYCLE2, "Next secondary" }, { B_W1, "Weapon 1" }, { B_W2, "Weapon 2" }, { B_W3, "Weapon 3" }, { B_W4, "Weapon 4" }, { B_W5, "Weapon 5" },
+        { B_CYCLE2, "Next secondary" }, { B_W1, "Primary 1" }, { B_W2, "Primary 2" }, { B_W3, "Secondary 1" }, { B_W4, "Secondary 2" }, { B_W5, "Secondary 3" },
         { B_WACTION, "Reload" }, { B_USE, "Use / enter / land" }, { B_EQUIP, "Change equipment" },
         { B_RECENTER, "Recenter camera (hold)" }, { B_TSEARCH, "Target search" }, { B_THOLD, "Target hold" }, { B_HERO_YES, "Accept hero" }, { B_HERO_NO, "Decline hero" },
-        { B_SEAT, "Change seat", HEAD }, { B_PREVW, "Turret zoom" },
+        { B_V_BOOST, "Boost", HEAD }, { B_SEAT, "Change seat" }, { B_PREVW, "Turret zoom" },
         { B_F_THR_UP, "Throttle up", PSP_BIND_FLY | HEAD }, { B_F_THR_DN, "Throttle down", PSP_BIND_FLY }, { B_F_BOOST, "Boost", PSP_BIND_FLY },
         { B_F_UP, "Nose up", PSP_BIND_FLY }, { B_F_DOWN, "Nose down", PSP_BIND_FLY }, { B_F_LEFT, "Turn left", PSP_BIND_FLY }, { B_F_RIGHT, "Turn right", PSP_BIND_FLY },
-        { B_TARGET, "Cycle target" }, { B_STUNT, "Stunt" }, { B_AUTOPILOT, "Autopilot" },
+        { B_TARGET, "Lock on / cycle target" }, { B_STUNT, "Stunt" }, { B_AUTOPILOT, "Autopilot" },
         { B_PAUSE, "Pause", PSP_BIND_MENU | HEAD }, { B_SELECT, "Select (map)", PSP_BIND_MENU }, { B_CONFIRM, "Confirm", PSP_BIND_MENU | PSP_BIND_SPACE },
         { B_CANCEL, "Back", PSP_BIND_MENU | PSP_BIND_BKSP }, { B_TAB_L, "Tab left", PSP_BIND_MENU }, { B_TAB_R, "Tab right", PSP_BIND_MENU },
         { B_MENU_X, "Option 1", PSP_BIND_MENU }, { B_MENU_Y, "Option 2", PSP_BIND_MENU },
@@ -308,7 +313,7 @@ static const unsigned g_pad_def[B_COUNT] = {   /* defaults; g_pad_of has them as
     [B_THROW] = PSP_PAD_LB, [B_USE] = PSP_PAD_X, [B_CYCLE2] = PSP_PAD_RB, [B_SEAT] = PSP_PAD_DOWN,
     [B_TARGET] = PSP_PAD_RIGHT, [B_STUNT] = PSP_PAD_RS, [B_AUTOPILOT] = PSP_PAD_LEFT, [B_WACTION] = PSP_PAD_LEFT,
     [B_HERO_YES] = PSP_PAD_LEFT, [B_HERO_NO] = PSP_PAD_RIGHT,
-    [B_FIRE] = PSP_PAD_RT, [B_AIM] = PSP_PAD_LT, [B_CYCLE1] = PSP_PAD_Y, [B_F_BOOST] = PSP_PAD_A,   /* ship throttle and steering: the sticks */
+    [B_FIRE] = PSP_PAD_RT, [B_AIM] = PSP_PAD_LT, [B_CYCLE1] = PSP_PAD_Y, [B_F_BOOST] = PSP_PAD_A, [B_V_BOOST] = PSP_PAD_A,   /* ship throttle and steering: the sticks */
     [B_PAUSE] = PSP_PAD_START, [B_SELECT] = PSP_PAD_BACK, [B_CONFIRM] = PSP_PAD_A, [B_CANCEL] = PSP_PAD_B,
     [B_TAB_L] = PSP_PAD_LB, [B_TAB_R] = PSP_PAD_RB, [B_MENU_X] = PSP_PAD_X, [B_MENU_Y] = PSP_PAD_Y,
     [B_NAV_UP] = PSP_PAD_UP, [B_NAV_DOWN] = PSP_PAD_DOWN, [B_NAV_LEFT] = PSP_PAD_LEFT, [B_NAV_RIGHT] = PSP_PAD_RIGHT,
@@ -814,7 +819,7 @@ static void ctl_get2(uint32_t addr) { (void)addr;
             psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f); if (getenv("SWBES_VEHDBG")) fprintf(stderr, "ground vehicle: get out\n"); } gnd_was = u; }
     if (ch == 12 && m == g_gnd_map && psp_game_frames - gnd_frame <= 2 && !g_in_ui && BIND_DOWN(B_THROW))
         psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f);   /* secondary fire (missiles): the PSP's down hold */
-    if (ch == 4 && m == g_gnd_map && psp_game_frames - gnd_frame <= 2 && !g_in_ui && BIND_DOWN(B_JUMP))
+    if (ch == 4 && m == g_gnd_map && psp_game_frames - gnd_frame <= 2 && !g_in_ui && BIND_DOWN(B_V_BOOST))
         psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f);   /* the PSP's L hold (sets +1164 bit 8), as the ship's boost: Space */
     if (ch == 8 && m == g_gnd_map && psp_game_frames - gnd_frame <= 2 && !g_in_ui && seat_take())   /* change seat: the PSP's left tap */
         psp_write_f32(psp_read32(m + 16) + 4 * ch, 1.0f);
@@ -1747,9 +1752,9 @@ static const char *ctrl_label_key(const char *l) {
         { "Zoom / Jetpack Up", -1, "RMB" }, { "Zoom in", -1, "RMB+Wheel" }, { "Zoom In", -1, "RMB+Wheel" },
         { "Zoom out", -1, "RMB+Wheel" }, { "Zoom Out", -1, "RMB+Wheel" },
         { "Zoom In (Turret)", -1, "RMB+Wheel" }, { "Zoom Out (Turret)", -1, "RMB+Wheel" },
-        { "Boost (where applicable)", B_JUMP }, { "Accelerate / Thrust (Double-Tap)", -1, "W" },
-        { "Match Target Speed", -1, NULL }, { "Stunt (+ Direction)", B_STUNT }, { "Lock On", B_AUTOPILOT }, { "Aim / Turn", -1, "Mouse" },
-        { "Force Jump", B_JUMP }, { "(Tap+Direction) Stunt", B_STUNT }, { "Stunt (+ Direction)", B_STUNT },
+        { "Boost (where applicable)", B_V_BOOST }, { "Accelerate / Thrust (Double-Tap)", -1, "W" },
+        { "Match Target Speed", -1, NULL }, { "Stunt (+ Direction)", B_STUNT }, { "Lock On", B_TARGET }, { "Aim / Turn", -1, "Mouse" },
+        { "Force Jump", B_JUMP }, { "(Tap+Direction) Stunt", B_STUNT },
     };
     g_lc[0] = g_lc[1] = -1;
     if (!strcmp(l, "Jump (Tap) / Sprint (Hold)")) { g_lc[0] = bcell(B_JUMP); g_lc[1] = bcell(B_SPRINT);

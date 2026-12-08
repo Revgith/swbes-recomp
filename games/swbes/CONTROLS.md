@@ -73,7 +73,7 @@ Update at 0x240A00-0x240B20 (host.c `gnd`).
 |---|---|---|---|---|
 | 0, 1 | turret aim | face buttons | R + axis / axis | mouse |
 | 2, 3 | drive | stick | stick | WASD (stick) |
-| 4 | sets +1164 bit 8 (L hold; effect unconfirmed) | L hold | L hold | `jump` Space, as the ship's boost |
+| 4 | boost (0x240B70: sets +1164 bit 8; bit 4 while 0x25F8F8 finds energy, spent by 0x25F94C) | L hold | L hold | `vehicle_boost` Space (pad A) |
 | 6 | read at 240A6C | - | R hold | - |
 | 7 | get out | up tap | up tap | `use` E (press) |
 | 8 | change seat (event 0x806C) | left tap | circle tap | `change_seat` V (press) |
@@ -225,7 +225,8 @@ Starfighters, Menus) with window.c `psp_binds_set`.
 | Group | Binds (default) |
 |---|---|
 | Moving | `forward` W, `back` S, `left` A, `right` D, `jump` Space, `sprint` Shift, `crouch` Ctrl |
-| Weapons | `fire` LMB, `aim` RMB, `next_weapon` Wheel, `secondary_fire` G, `cycle_secondary` X, `weapon1`-`5` 1-5 |
+| Weapons | `fire` LMB, `aim` RMB, `next_weapon` Wheel, `secondary_fire` G, `cycle_secondary` X, `weapon1`/`2` 1-2 (primary), `weapon3`-`5` 3-5 (secondary) |
+| Ground vehicles | `vehicle_boost` Space |
 | Actions | `use` E, `equipment` C, `change_seat` V, `cycle_target` T, `stunt` Q, `autopilot` R (starfighter), `weapon_action` R (reload, on foot), `hero_accept` Y, `hero_decline` N |
 | Menus | `pause` P, `select` Tab, `menu_confirm` Enter, `menu_back` Esc, `menu_tab_left` Q, `menu_tab_right` E, `menu_option_1` R (Square), `menu_option_2` F (Triangle), `menu_up` / `down` / `left` / `right` arrows |
 

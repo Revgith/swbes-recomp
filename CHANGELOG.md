@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10
+
+Hotfix for 0.1.9 control binds.
+
+- Ground vehicle boost has its own bind (F1 > Controls > Vehicles), taken from Jump on first run (#7).
+- Weapon 1-5 binds are labelled Primary 1-2 and Secondary 1-3 (#7).
+- The ship's Cycle target bind is labelled Lock on / cycle target, and the controls help shows that key for Lock On (#7).
+
 ## 0.1.9
 
 - Pause menu: Respawn and Restart no longer quit to the main menu (#8).
