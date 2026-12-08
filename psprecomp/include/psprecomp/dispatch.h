@@ -43,6 +43,16 @@ void psp_dispatch_fill(uint32_t addr, uint32_t *ca, psp_fn_t *cf, uint32_t *cg);
 #define PSP_DISPATCH_CACHED(t) do { static uint32_t _ca, _cg; static psp_fn_t _cf; const uint32_t _dt = (t); \
     if (_dt == _ca && _cg == psp_dispatch_gen) _cf(); else psp_dispatch_fill(_dt, &_ca, &_cf, &_cg); } while (0)
 
+/* Tail transfers. A guest `j` or branch into another body is a jump, but as a
+ * C call it stacks a native frame; a loop that crosses split bodies then grows
+ * the host stack every pass until it overflows. So a tail transfer only sets
+ * psp_tail and returns, and the entry thunk it returns to runs the chain
+ * (psp_tail_drain). psp_raw tells a thunk run by that loop to leave its own
+ * tail to the loop. One guest thread runs at a time, so plain globals do. */
+extern psp_fn_t psp_tail;
+extern int psp_raw;
+void psp_tail_drain(void);
+
 /* Call guest code from the host (a thread entry, a callback, an interrupt
  * handler, a constructor). Pushes a host frame: the guest's `jr $ra` at its end
  * is a return whatever $ra holds, and no unwind crosses it. */

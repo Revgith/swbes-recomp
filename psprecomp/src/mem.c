@@ -31,13 +31,22 @@ static void map_pages(uint32_t base, uint32_t size, uint8_t *host) {
 }
 static uint32_t g_wwatch;
 static int g_whits;
-void psp_mem_watch_write(uint32_t addr) { g_wwatch = addr; g_whits = 0; slow_update(); }
+static uint32_t g_wuniq[64][2]; static int g_wuniq_n = -1;   /* -1: plain mode (first 8 hits) */
+void psp_mem_watch_write(uint32_t addr) { g_wwatch = addr; g_whits = 0; g_wuniq_n = -1; slow_update(); }
+/* Every distinct (fn, ra) writer once, for as long as the watch stays on. */
+void psp_mem_watch_write_uniq(uint32_t addr) { g_wwatch = addr; g_whits = 0; g_wuniq_n = 0; slow_update(); }
 int psp_mem_watch_hits(void) { return g_whits; }
 
 static void note_write(uint32_t addr, uint32_t width) {
     if (!g_wwatch || addr + width <= g_wwatch || addr > g_wwatch) return;
     { static long from = -2; if (from == -2) { const char *e = getenv("PSPRECOMP_WATCHW_FROM"); from = e ? atol(e) : -1; }
       if (from >= 0 && (long)psp_display_vblanks() < from) return; }
+    if (g_wuniq_n >= 0) {
+        const uint32_t fn = psp_trace_last(), ra = psp_cpu.r[PSP_REG_RA];
+        for (int i = 0; i < g_wuniq_n; i++) if (g_wuniq[i][0] == fn && g_wuniq[i][1] == ra) return;
+        if (g_wuniq_n >= 64) return;
+        g_wuniq[g_wuniq_n][0] = fn; g_wuniq[g_wuniq_n++][1] = ra; g_whits = 0;
+    }
     if (g_whits++ < 8)
     {
         fprintf(stderr, "write%u @vb %ld to 0x%08X (watch 0x%08X) from fn 0x%08X ra 0x%08X calls", width * 8, (long)psp_display_vblanks(),

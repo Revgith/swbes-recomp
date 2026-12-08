@@ -48,17 +48,17 @@ Dump a live mapper: `status.txt` has `hum_map` / `flyer_map`, then
 | Ch | Action | PSP (Alternate) | PC |
 |---|---|---|---|
 | 0, 1 | yaw / pitch | face buttons | mouse, `ship_turn_left` / `ship_turn_right` A / D, `ship_nose_up` / `ship_nose_down` W / S |
-| 3 | boost | L hold | `ship_boost` Space, or `aim` (RMB / LT, unused in ships) |
+| 3 | boost | L hold | `ship_boost` Space (pad A) |
 | 4, 5 | throttle | stick | `ship_throttle_up` Shift / `ship_throttle_down` Ctrl |
 | 6 | land / get out | up tap | `use` E |
 | 7 | climb towards the region's exit (sets ship +724; throttle cancels it). Not the transition | - | unbound |
-| 8 | change seat | left tap | `change_seat` V |
+| 8 | change seat | left tap | `change_seat` V (one read per press, shared by every seat: the ship posts 0x806C on each non-zero read) |
 | 10 | primary fire | R hold | LMB |
 | 11 | secondary fire | down hold | `secondary_fire` G |
 | 14 | flip towards the target | L + direction | `stunt` Q |
 | 15, 16 | barrel roll | L + left / right | `stunt` Q + A / D |
 | 17 | roll correct | right hold | `cycle_target` T held 20+ frames |
-| 18 | autopilot to target (tap again for manual); in a transition region ("Press up to transition") the transition cutscene. The PSP's up tap feeds 6 and 18 together | up tap | `autopilot` R, and `use` E |
+| 18 | autopilot to target (tap again for manual); in a transition region ("Press up to transition") the transition cutscene. The PSP's up tap feeds 6 and 18 together | up tap | `autopilot` R (not while the transition prompt shows), and `use` E |
 | 19 | cycle target (one read) | right tap | `cycle_target` T tap (under 20 frames) |
 
 Readers (ra after GetValue): 6@23654C, 9@236604, 2@23664C, 1@236670, 0@236688,
@@ -88,7 +88,9 @@ Update at 0x240A00-0x240B20 (host.c `gnd`).
 Update 0x2472B0 (class TURRET, object vtable 0x42C998), controller at entity
 +68. PC binds: aim mouse / WASD, `fire` 11, `secondary_fire` 12, `use` 7
 (press), `change_seat` 8, `cycle_target` or `target_search` 9, `aim` or
-`target_hold` 6 (held), `prev_weapon` 15, `next_weapon` 16. Console `board
+`target_hold` 6 (held). 15 / 16 step the scope zoom in / out (0x266184, wrapping;
+PSP L tap 15, the "1.5" label): `aim` / `aim_toggle` / `prev_weapon` press or
+WheelUp 15, WheelDown or `next_weapon` 16. Console `board
 <object>` or `SWBES_QM_BOARD=turret` seats the player; some turrets don't
 take it (`vehicles` lists them). Verified 2026-11-18: G 12, T 9, RMB 6, V 8,
 E 7 (gets out).
@@ -178,8 +180,9 @@ LMB was hard-wired to R, so rebinding fire only moved it in ships.
 
 `recenter_camera` (soldier 18, held), `target_search` (19, one read per
 press), `sprint_toggle` (20: a press starts
-sprinting until you stop moving, press it again, or hold `sprint`).
-`prev_weapon` (turret 15), `target_hold` (turret 6, walker 5; `aim` too). `cycle_secondary` (22) is one read per press, as the PSP's left tap. Any [keys] / [pad] value
+sprinting until you stop moving, press it again, or hold `sprint`),
+`aim_toggle` (a press zooms until the next press, holding `aim`, or a new soldier).
+`prev_weapon` (turret zoom, 15), `target_hold` (turret 6, walker 5; `aim` too). `cycle_secondary` (22) is one read per press, as the PSP's left tap. Any [keys] / [pad] value
 `None` leaves an action unbound.
 
 Left out: soldier 15 (Standard R hold, no Alternate source); ship 2 (no
@@ -203,7 +206,8 @@ one read per press, not one per frame held.
 
 Sources also seen: 0x41F100 combo of two sources (+16, +20), 0x41F160 stick
 direction, 0x41F140 menu mapper. `SWBES_AUTOUSE=1` presses use at the first
-transition prompt (test hook). Turret (ion cannon) mapper: not dumped yet.
+transition prompt (test hook). Turret mapper: L hold 4 (unread), L tap 15,
+up tap 7, left tap 8, R hold 11, down hold 12.
 
 ## Rebinding
 
@@ -211,11 +215,12 @@ Every key is a bind in `settings.ini` `[keys]`; the file is re-read while the
 game runs, and prompts, Controls pages and menu icons redraw with it.
 
 In game: F1 (or pad Back + Start) > Controls lists every bind. Enter / click /
-pad A on one, then press a key or mouse button (wheel for Next weapon); Esc or
-pad B cancels. Reserved keys are refused there, duplicates show in amber, and
+pad A on one, then press a key, mouse button or wheel step (WheelUp / WheelDown); Esc or
+pad B cancels; right click unbinds (None). Reserved keys are refused there, duplicates show in amber, and
 Default keys resets them all. Esc itself can't be captured (it cancels), so
 `menu_back` returns to Esc through Default keys or the file. host.c
-`binds_menu` registers the list (labels, flags) with window.c `psp_binds_set`.
+`binds_menu` registers the list (labels, flags, section titles: On foot, Vehicles,
+Starfighters, Menus) with window.c `psp_binds_set`.
 
 | Group | Binds (default) |
 |---|---|
@@ -225,8 +230,9 @@ Default keys resets them all. Esc itself can't be captured (it cancels), so
 | Menus | `pause` P, `select` Tab, `menu_confirm` Enter, `menu_back` Esc, `menu_tab_left` Q, `menu_tab_right` E, `menu_option_1` R (Square), `menu_option_2` F (Triangle), `menu_up` / `down` / `left` / `right` arrows |
 
 Key names: a letter or digit, Space, Shift, Ctrl, Alt, Tab, Enter, Esc, Bksp,
-Caps, Up, Down, Left, Right, F1-F12, LMB, RMB, Mouse3-5, or a hex VK (`0x..`).
-`Wheel` works for `next_weapon` only. F1 (PC menu) is refused for every bind,
+Caps, Up, Down, Left, Right, F1-F12, LMB, RMB, Mouse3-5, WheelUp, WheelDown, or a
+hex VK (`0x..`). A wheel step is a short press of its bind; `Wheel` (either
+way) works for `next_weapon` only. With `aim` held the wheel steps the scope instead. F1 (PC menu) is refused for every bind,
 and Space / Backspace for menu binds other than `menu_confirm` / `menu_back`
 (the default is used). A key bound to two actions of the same mode (play, or
 menus) is a warning but kept. These, and unknown key names, are logged; F1 > Controls shows them. The mouse itself always aims, and
@@ -307,9 +313,10 @@ default.
 | Start / Options | pause | pause | pause |
 | Back + Start | PC settings (d-pad / stick, A select, B close) | | |
 
-Turret / walker: right stick aims, RT fire, LB secondary, LT target hold, X
-get out, d-pad down change seat, d-pad right target search, Y next weapon,
-RB previous weapon (also `prev_weapon` if bound). Verified 2026-11-18 in a
+Turret / walker: right stick aims, RT fire, LB secondary, LT zoom step (turret) /
+target hold, X
+get out, d-pad down change seat, d-pad right target search, Y
+zoom out (turret). Verified 2026-11-18 in a
 turret (fake pad): LB, right, RB, Y, down, X; in the walker: left stick
 drives, right stick turns / pitches, LB, right, LT, RT, down, X.
 

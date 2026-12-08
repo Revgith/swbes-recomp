@@ -54,7 +54,7 @@ typedef struct {
     int show_fps;     /* frame counter in the corner */
     int tex_filter;   /* world textures: 0 game's choice, 1 nearest, 2 bilinear, 3 trilinear + 16x anisotropic */
     int ui_filter;    /* HUD and menus: 0 game's choice, 1 nearest, 2 bilinear, 3 upscaled (bilinear, glyph edges re-sharpened) */
-    int aim_assist;   /* game aim assist (aim slows/pulls onto targets); 0 = off */
+    int aim_assist;   /* game aim assist (aim slows/pulls onto targets); 0 = off, 2 = targets (health bars) only, no aim or shot help */
     int res_scale;    /* internal resolution, multiple of 480x272; 0 = auto (fits the window) */
     int pad_sens;     /* controller stick aim speed, percent of the default */
     int prompts;      /* button prompts: 0 auto (last used device), 1 keyboard, 2 + PSP_STYLE_* forced */
@@ -124,14 +124,15 @@ extern int (*psp_fly_throttle)(void);   /* flying: -1 throttle up, 1 down; unset
  * Controls page: listed, rebound by pressing a key or mouse button, written
  * back (the game layer reloads the file). Key names: a letter or digit,
  * Space, Shift, Ctrl, Alt, Tab, Enter, Esc, Bksp, Caps, Up, Down, Left, Right,
- * F2-F12, LMB, RMB, Mouse3-5, Wheel, or 0x.. . F1 is never taken (PC menu). */
+ * F2-F12, LMB, RMB, Mouse3-5, Wheel (either way), WheelUp, WheelDown, or 0x.. .
+ * F1 is never taken (PC menu). */
 enum { PSP_BIND_MENU = 1,    /* a menu bind: Space and Backspace already select / back there */
-       PSP_BIND_WHEEL = 2,   /* may take the mouse wheel */
        PSP_BIND_SPACE = 4,   /* menu bind that may take Space anyway (it is select) */
        PSP_BIND_BKSP = 8,    /* menu bind that may take Backspace anyway (it is back) */
        PSP_BIND_FLY = 16 };  /* a starfighter bind: may share keys with on-foot ones */
 typedef struct { const char *id, *label, *def; int flags;
-                 const char *paddef; /* pad button in [pad] (psp_pad_bind_name), "None"; NULL: no pad bind */ } psp_bind_t;
+                 const char *paddef; /* pad button in [pad] (psp_pad_bind_name), "None"; NULL: no pad bind */
+                 const char *head;   /* a section title shown above this row, or NULL */ } psp_bind_t;
 void psp_binds_set(const psp_bind_t *b, int n);
 /* Pad bind names (Xbox naming): A B X Y LB RB LT RT LS RS Up Down Left Right
  * PaddleL PaddleR FnL FnR Start Back, or None. Back + Start still opens the PC menu. */

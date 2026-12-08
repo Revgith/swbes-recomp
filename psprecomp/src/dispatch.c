@@ -220,6 +220,13 @@ void psp_dispatch_set_budget(uint64_t calls, void (*on_exceeded)(void)) {
 
 uint64_t psp_dispatch_calls(void) { return g_calls; }
 
+psp_fn_t psp_tail;
+int psp_raw;
+void psp_tail_drain(void) {
+    psp_fn_t f;
+    while ((f = psp_tail)) { psp_tail = 0; psp_raw = 1; f(); }
+}
+
 void psp_call_from_host(uint32_t addr) {
     psp_frame f = { 0, psp_cpu.frame };
     psp_cpu.frame = &f;

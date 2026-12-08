@@ -117,6 +117,7 @@ static DWORD WINAPI pump(LPVOID unused) {
 static int start(void) {
     if (g_state) return g_state > 0;
     g_mute = getenv("PSPRECOMP_MUTE") != NULL;
+    if (g_mute) fprintf(stderr, "audio: muted\n");
     InitializeCriticalSection(&g_lock);
     WAVEFORMATEX f = {0};
     f.wFormatTag = WAVE_FORMAT_PCM; f.nChannels = 2; f.nSamplesPerSec = RATE;

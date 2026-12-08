@@ -228,7 +228,9 @@ static void options(psp_settings_t *s) {
     row("Stick sensitivity", "Controller look speed."); ch |= sens("##pads", &s->pad_sens);
     row("Vehicle sensitivity", "Extra aim speed in ships, tanks, turrets and walkers, on top of mouse or stick sensitivity."); ch |= sens("##vehs", &s->veh_sens);
     row("Invert look", "Flip up and down look."); ch |= check("##inv", &s->invert);
-    row("Aim assist", "Aim slows down and pulls onto targets."); ch |= check("##aim", &s->aim_assist);
+    { static const int V[] = {1, 2, 0}; int k = s->aim_assist == 2 ? 1 : s->aim_assist ? 0 : 2;
+      row("Aim assist", "Aim slows down and pulls onto targets. Health bars only keeps target health bars without aim help.");
+      if (combo("##aim", &k, 3, [](int i, char *b, size_t n) { snprintf(b, n, "%s", i == 0 ? "On" : i == 1 ? "Health bars only" : "Off"); })) { s->aim_assist = V[k]; ch = true; } }
     row("Camera recenter", "Camera eases back to level on its own."); ch |= check("##recenter", &s->recenter);
     row("Vehicle aim assist", "Vehicle shots go to the locked target. Off makes aiming much harder."); ch |= check("##vassist", &s->veh_assist);
     { int k = clampi(s->prompts, 0, NPROMPT - 1); row("Button prompts", "Button icons in prompts. Auto follows the device you used last."); if (combo("##prompts", &k, NPROMPT, prompt_name)) { s->prompts = k; ch = true; } }
@@ -295,10 +297,12 @@ static void controls(float list_h) {
             ImGui::TableSetupColumn("p", ImGuiTableColumnFlags_WidthStretch, 0.6f);
             for (int i = 0; i < ui_nbinds(); i++) {
                 const int clash = ui_bind_clash(i);
+                if (const char *h = ui_bind(i)->head) { tip_end(); ImGui::TableNextRow(); ImGui::TableNextColumn(); if (i) ImGui::Spacing(); ImGui::SeparatorText(h); }
                 row(ui_bind(i)->label);
                 char b[48]; snprintf(b, sizeof b, "%s##%d", i == ui_capt && !ui_capt_pad ? "Press a key" : ui_bval(i), i);
                 if (clash >= 0) ImGui::PushStyleColor(ImGuiCol_Text, amber);
                 if (ImGui::Button(b, ImVec2(-FLT_MIN, 0))) { ui_capt = i; ui_capt_pad = 0; ui_kmsg[0] = 0; }
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { ui_key_clear(i); ui_capt = -1; }
                 if (clash >= 0) { ImGui::PopStyleColor(); ImGui::SetItemTooltip("Also %s", ui_bind(clash)->label); }
                 ImGui::TableNextColumn();
                 if (const char *pv = ui_pval(i)) {

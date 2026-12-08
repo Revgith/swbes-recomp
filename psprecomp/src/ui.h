@@ -34,6 +34,7 @@ void ui_binds_reset(void);
 const char *ui_pval(int i);  /* pad button name, NULL: no pad bind */
 int  ui_pad_clash(int i);
 void ui_pad_clear(int i);
+void ui_key_clear(int i);   /* right click: unbind (a click while a bind waits is captured instead) */
 extern int ui_capt;          /* bind waiting for a key, or -1 */
 extern int ui_capt_pad;      /* ...for a pad button instead */
 extern char ui_kmsg[96];     /* the last refusal */

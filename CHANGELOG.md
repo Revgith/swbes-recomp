@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.9
+
+- Pause menu: Respawn and Restart no longer quit to the main menu (#8).
+- Fixed a stack overflow crash in long battles (#8).
+- Turrets: the aim key or the mouse wheel steps the scope zoom, and the zoom prompt shows that key.
+- New bind: Aim / zoom (toggle).
+- Binds can use WheelUp or WheelDown. Right click a bind to clear it.
+- F1 > Controls is split into On foot, Vehicles, Starfighters and Menus.
+- Aim assist has a Health bars only choice: target health bars stay, with no aim help.
+- Change seat moves one seat per press; in a ship's pilot seat it kept changing while held.
+- Autopilot no longer starts a transition while its prompt is shown.
+- Letting go of aim on a scope with several zoom levels leaves the scope.
+- Aim no longer boosts ships and tanks; boost is Space (pad A).
+
 ## 0.1.8
 
 - Starfighters have their own binds (F1 > Controls, "Ship: ..."): nose up/down, turn, throttle and boost.

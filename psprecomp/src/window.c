@@ -394,6 +394,9 @@ static void pad_take(HWND h, int i, unsigned press) {
         snprintf(g_pval[i], sizeof g_pval[i], "%s", k_padn[k].n); WritePrivateProfileStringA("pad", g_binds[i].id, k_padn[k].n, ini_path());
         ui_capt = -1; ui_kmsg[0] = 0; InvalidateRect(h, NULL, FALSE); return; }
 }
+void ui_key_clear(int i) {
+    snprintf(g_bval[i], sizeof g_bval[i], "None"); WritePrivateProfileStringA("keys", g_binds[i].id, "None", ini_path()); ui_kmsg[0] = 0;
+}
 void ui_pad_clear(int i) {
     snprintf(g_pval[i], sizeof g_pval[i], "None"); WritePrivateProfileStringA("pad", g_binds[i].id, "None", ini_path());
 }
@@ -415,12 +418,12 @@ void ui_binds_read(void) {
             if (!psp_pad_bind_parse(g_pval[i])) snprintf(g_pval[i], sizeof g_pval[i], "None"); } }
 }
 /* The key name settings.ini uses for a pressed key (VK, or a mouse button / wheel as below). */
-enum { KV_WHEEL = 0x1FF };
+enum { KV_WHEEL = 0x1FF, KV_WHEELUP = 0x1FE, KV_WHEELDN = 0x1FD };
 static void key_name(int vk, char *s, size_t n) {
     static const struct { int vk; const char *n; } N[] = {
         { VK_SPACE, "Space" }, { VK_SHIFT, "Shift" }, { VK_CONTROL, "Ctrl" }, { VK_MENU, "Alt" }, { VK_TAB, "Tab" }, { VK_RETURN, "Enter" },
         { VK_CAPITAL, "Caps" }, { VK_ESCAPE, "Esc" }, { VK_BACK, "Bksp" }, { VK_UP, "Up" }, { VK_DOWN, "Down" }, { VK_LEFT, "Left" }, { VK_RIGHT, "Right" },
-        { VK_LBUTTON, "LMB" }, { VK_RBUTTON, "RMB" }, { VK_MBUTTON, "Mouse3" }, { VK_XBUTTON1, "Mouse4" }, { VK_XBUTTON2, "Mouse5" }, { KV_WHEEL, "Wheel" } };
+        { VK_LBUTTON, "LMB" }, { VK_RBUTTON, "RMB" }, { VK_MBUTTON, "Mouse3" }, { VK_XBUTTON1, "Mouse4" }, { VK_XBUTTON2, "Mouse5" }, { KV_WHEEL, "Wheel" }, { KV_WHEELUP, "WheelUp" }, { KV_WHEELDN, "WheelDown" } };
     for (size_t i = 0; i < sizeof N / sizeof N[0]; i++) if (N[i].vk == vk) { snprintf(s, n, "%s", N[i].n); return; }
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { snprintf(s, n, "%c", vk); return; }
     if (vk >= VK_F1 && vk <= VK_F12) { snprintf(s, n, "F%d", vk - VK_F1 + 1); return; }
@@ -428,6 +431,7 @@ static void key_name(int vk, char *s, size_t n) {
 }
 /* The other bind of the same kind (play / menu) on the same key, or -1. */
 int ui_bind_clash(int i) {
+    if (!_stricmp(g_bval[i], "None")) return -1;   /* unbound */
     for (int j = 0; j < g_nbinds; j++)
         if (j != i && !_stricmp(g_bval[i], g_bval[j]) && (g_binds[i].flags & (PSP_BIND_MENU | PSP_BIND_FLY)) == (g_binds[j].flags & (PSP_BIND_MENU | PSP_BIND_FLY))) return j;
     return -1;
@@ -437,7 +441,7 @@ static void bind_take(HWND h, int i, int vk) {
     if (ui_capt_pad) return;   /* waiting for a pad button: keys and clicks don't answer (Esc cancels) */
     const int f = g_binds[i].flags; char k[16]; key_name(vk, k, sizeof k);
     const char *why = vk == VK_F1 ? "F1 opens this menu"
-        : vk == KV_WHEEL && !(f & PSP_BIND_WHEEL) ? "The wheel only works for next weapon"
+        : (vk == KV_WHEELUP || vk == KV_WHEELDN) && (f & PSP_BIND_MENU) ? "The wheel doesn't work for menu keys"
         : vk == VK_SPACE && (f & PSP_BIND_MENU) && !(f & PSP_BIND_SPACE) ? "Space already selects in menus"
         : vk == VK_BACK && (f & PSP_BIND_MENU) && !(f & PSP_BIND_BKSP) ? "Backspace already goes back in menus" : NULL;
     ui_capt = -1;
@@ -795,7 +799,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MBUTTONDOWN: if (g_menu && ui_capt >= 0) bind_take(h, ui_capt, VK_MBUTTON); return 0;
     case WM_XBUTTONDOWN: if (g_menu && ui_capt >= 0) bind_take(h, ui_capt, HIWORD(wp) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2); return TRUE;
     case WM_MOUSEWHEEL:
-        if (g_menu && ui_capt >= 0) { bind_take(h, ui_capt, KV_WHEEL); return 0; }
+        if (g_menu && ui_capt >= 0) { bind_take(h, ui_capt, (short)HIWORD(wp) > 0 ? KV_WHEELUP : KV_WHEELDN); return 0; }
         if (g_menu) return 0;
         InterlockedExchangeAdd(&g_wheel, (short)HIWORD(wp) > 0 ? 1 : -1);
         return 0;

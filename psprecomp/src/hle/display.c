@@ -211,8 +211,12 @@ static void hle_WaitVblank(void) {
       if (!base) base = &here;
       long used = (long)(base - &here);
       if (used > last + 65536 || (g_vblank_count % 600 == 0 && getenv("PSPRECOMP_FPSLOG"))) {
-          fprintf(stderr, "stack: vbl %llu thread %lu grew %ld KB since first vblank wait\n",
-                  (unsigned long long)g_vblank_count, (unsigned long)GetCurrentThreadId(), used / 1024);
+          ULONG_PTR lo, hi; MEMORY_BASIC_INFORMATION mb; GetCurrentThreadStackLimits(&lo, &hi);
+          ULONG_PTR p = hi;   /* committed pages below the top = high-water mark */
+          while (p > lo && VirtualQuery((void *)(p - 1), &mb, sizeof mb) && mb.State == MEM_COMMIT && !(mb.Protect & PAGE_GUARD)) p = (ULONG_PTR)mb.BaseAddress;
+          const long peak = (long)((hi - p) / 1024);
+          fprintf(stderr, "stack: vbl %llu thread %lu grew %ld KB since first vblank wait, peak %ld KB\n",
+                  (unsigned long long)g_vblank_count, (unsigned long)GetCurrentThreadId(), used / 1024, peak);
           if (used > last) last = used; } }
     latch_frame();
     /* Real-time pacing: the PSP's vblank is 59.94 Hz, and the game times

@@ -269,7 +269,7 @@ static void emit_static_call_tail(ectx *c, uint32_t target) {
     if (is_import(c->an, target)) {
         fprintf(c->out, "    psp_import_%08X();\n", target);
     } else if (is_function(c->an, target)) {
-        fprintf(c->out, "    psp_func_%08X();\n", target);
+        fprintf(c->out, "    PSP_TAIL(psp_func_%08X);\n", target);   /* the caller returns next */
     } else {
         fprintf(c->out, "    psp_dispatch(0x%08Xu);  /* not discovered */\n", target);
     }
@@ -1122,13 +1122,13 @@ static void emit_function(ectx *c, const a_func *fn) {
                     emit_simple(c, &slot, "        ");
                     fprintf(f, "        ");
                     if (is_import(an, in.target))        fprintf(f, "psp_import_%08X();", in.target);
-                    else if (is_function(an, in.target)) fprintf(f, "psp_func_%08X();", in.target);
+                    else if (is_function(an, in.target)) fprintf(f, "PSP_TAIL(psp_func_%08X);", in.target);
                     else                                 fprintf(f, "psp_dispatch(0x%08Xu);", in.target);
                     fprintf(f, "\n        return; } }\n");
                 } else {
                     fprintf(f, "      if (_c) { ");
                     if (is_import(an, in.target))        fprintf(f, "psp_import_%08X();", in.target);
-                    else if (is_function(an, in.target)) fprintf(f, "psp_func_%08X();", in.target);
+                    else if (is_function(an, in.target)) fprintf(f, "PSP_TAIL(psp_func_%08X);", in.target);
                     else                                 fprintf(f, "psp_dispatch(0x%08Xu);", in.target);
                     fprintf(f, " return; } }\n");
                 }
@@ -1211,7 +1211,7 @@ static void emit_function(ectx *c, const a_func *fn) {
                 fprintf(f, "    PSP_SP_LEAVE(0x%08Xu);\n", a + 4);
                 if (!is_function(an, a + 4) && a + 4 < an->base + an->size && c->is_label[widx(an, a + 4)] &&
                     !c->is_slot[widx(an, a + 4)] && an->owner[widx(an, a + 4)] != A_NO_OWNER)
-                    fprintf(f, "    psp_at_%08X();\n", a + 4);
+                    fprintf(f, "    PSP_TAIL(psp_at_%08X);\n", a + 4);
                 else
                     emit_static_call_tail(c, a + 4);
                 fprintf(f, "    return;\n");
@@ -1312,12 +1312,12 @@ static void emit_function(ectx *c, const a_func *fn) {
         uint32_t next = fn->end;
         if (is_function(an, next)) {
             fprintf(f, "    /* falls through into the next function */\n");
-            fprintf(f, "    psp_func_%08X();\n", next);
+            fprintf(f, "    PSP_TAIL(psp_func_%08X);\n", next);
         } else if (next < an->base + an->size &&
                    an->owner[widx(an, next)] != A_NO_OWNER &&
                    !c->is_slot[widx(an, next)] && c->is_label[widx(an, next)]) {
             fprintf(f, "    /* falls through into 0x%08X, a label of another body */\n", next);
-            fprintf(f, "    psp_at_%08X();\n", next);
+            fprintf(f, "    PSP_TAIL(psp_at_%08X);\n", next);
         }
         /* The remaining case -- an address no body holds, usually a `.word`
          * tail -- keeps the silent return for now. Dispatching there instead
@@ -1330,12 +1330,12 @@ static void emit_function(ectx *c, const a_func *fn) {
 
     /* The real entry, plus one thunk per interior label so anything that can be
      * jumped to can also be dispatched to. */
-    fprintf(f, "void psp_func_%08X(void) { psp_body_%08X(0x%08Xu); }\n",
+    fprintf(f, "void psp_func_%08X(void) { PSP_THUNK(psp_body_%08X, 0x%08Xu); }\n",
             fn->addr, fn->addr, fn->addr);
     for (uint32_t a = fn->start; a < fn->end; a += 4) {
         if (!owned_by(an, a, owner) || !c->is_label[widx(an, a)]) continue;
         if (c->is_slot[widx(an, a)] || a == fn->addr) continue;
-        fprintf(f, "void psp_at_%08X(void) { psp_body_%08X(0x%08Xu); }\n",
+        fprintf(f, "void psp_at_%08X(void) { PSP_THUNK(psp_body_%08X, 0x%08Xu); }\n",
                 a, fn->addr, a);
         entry_push(c, a);
     }
@@ -1373,6 +1373,12 @@ static void emit_header(FILE *f, const ectx *c, const emit_opts *o) {
         "#define PSP_CALL_END(r) psp_cpu.frame = _f.prev; if (psp_post_ra == (r)) { if (psp_cpu.unwind) psp_post_ra = 0; else psp_post_run(); }"
         " if (psp_cpu.unwind) {"
         " if (psp_cpu.unwind == (r)) psp_cpu.unwind = 0; else return; } }\n"
+        "\n"
+        "/* A tail transfer hands the target to the thunk below instead of\n"
+        " * calling it (psp_tail in dispatch.h): the caller returns next. */\n"
+        "#define PSP_TAIL(fn) (psp_tail = (fn))\n"
+        "#define PSP_THUNK(body, a) { const int _r = psp_raw; psp_raw = 0; body(a);"
+        " if (psp_tail && !_r) psp_tail_drain(); }\n"
         "\n"
         "/* Build with -DPSPRECOMP_TRACE to record every function entry. Costs\n"
         " * one store per call when on, and nothing at all when off. A dispatch\n"
