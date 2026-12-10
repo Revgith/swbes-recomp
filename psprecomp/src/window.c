@@ -381,11 +381,12 @@ const char *psp_pad_bind_name(unsigned m) {
     return "None";
 }
 const char *ui_pval(int i) { return g_binds[i].paddef ? g_pval[i] : NULL; }
+/* Binds i and j are read in a mode in common. */
+static int same_mode(int i, int j) { const unsigned a = g_binds[i].modes, b = g_binds[j].modes; return ((a ? a : ~0u) & (b ? b : ~0u)) != 0; }
 int ui_pad_clash(int i) {
     if (!g_binds[i].paddef || !_stricmp(g_pval[i], "None")) return -1;
     for (int j = 0; j < g_nbinds; j++)   /* defaults that share a button (used in different modes) are no clash */
-        if (j != i && g_binds[j].paddef && !_stricmp(g_pval[i], g_pval[j]) && _stricmp(g_binds[i].paddef, g_binds[j].paddef)
-            && (g_binds[i].flags & (PSP_BIND_MENU | PSP_BIND_FLY)) == (g_binds[j].flags & (PSP_BIND_MENU | PSP_BIND_FLY))) return j;
+        if (j != i && g_binds[j].paddef && !_stricmp(g_pval[i], g_pval[j]) && _stricmp(g_binds[i].paddef, g_binds[j].paddef) && same_mode(i, j)) return j;
     return -1;
 }
 /* A pad button pressed while bind i waits for one. */
@@ -429,11 +430,11 @@ static void key_name(int vk, char *s, size_t n) {
     if (vk >= VK_F1 && vk <= VK_F12) { snprintf(s, n, "F%d", vk - VK_F1 + 1); return; }
     snprintf(s, n, "0x%02X", vk);
 }
-/* The other bind of the same kind (play / menu) on the same key, or -1. */
+/* Another bind read in the same mode on the same key, or -1. */
 int ui_bind_clash(int i) {
     if (!_stricmp(g_bval[i], "None")) return -1;   /* unbound */
     for (int j = 0; j < g_nbinds; j++)
-        if (j != i && !_stricmp(g_bval[i], g_bval[j]) && (g_binds[i].flags & (PSP_BIND_MENU | PSP_BIND_FLY)) == (g_binds[j].flags & (PSP_BIND_MENU | PSP_BIND_FLY))) return j;
+        if (j != i && !_stricmp(g_bval[i], g_bval[j]) && same_mode(i, j)) return j;
     return -1;
 }
 /* A key pressed while bind i waits: refuse what the window keeps, else write it. */
@@ -675,6 +676,48 @@ static void track_cursor(HWND h, int mx, int my) {
     const LONG nx = (LONG)(px * 16), ny = (LONG)(py * 16);
     if (nx != g_cx || ny != g_cy) { g_cx = nx; g_cy = ny; InterlockedExchange(&g_moved, 1); }
 }
+/* The pointer: a hollow arrow lit from the top right (light long edge with a black shadow inside it, dark left and
+ * bottom with a black outline, a grey rim on the lower right), drawn for the window's height (24 px tall at 1080)
+ * so it stays sharp at any size. cursor_at: the colour at (x, y) in a 19 px tall arrow, 0 where it is clear. */
+static int cursor_at(float x, float y, float c[3]) {
+    /* edges, inner distance in px: left x = 0, bottom y = 19, long (1.5,0)-(14.5,13), lower right (14.5,13)-(8.5,19), top y = 0 */
+    const float d[5] = { x, 19.0f - y, (1.5f - x + y) * 0.7071f, (27.5f - x - y) * 0.7071f, y };
+    int k = 0; for (int i = 1; i < 5; i++) if (d[i] < d[k]) k = i;
+    const float e = d[k]; if (e < 0.0f) return 0;
+    static const float DARK[3] = { 30, 70, 160 }, MID[3] = { 55, 125, 225 }, LIGHT[3] = { 150, 205, 255 }, RIM[3] = { 190, 205, 225 }, BLACK[3] = { 4, 4, 4 };
+    const float *p = k <= 1 ? (e < 1.0f ? BLACK : e >= 4.0f ? NULL : d[2] < 4.3f || d[3] < 4.3f ? MID : DARK)   /* left, bottom: lighter where they meet a lit edge */
+                   : k == 3 ? (e < 0.7f ? RIM : e < 3.0f ? LIGHT : NULL)            /* lower right */
+                   : (e < 2.8f ? LIGHT : e < 4.2f ? BLACK : NULL);                  /* long edge, tip */
+    if (!p) return 0;   /* the hollow middle */
+    c[0] = p[0]; c[1] = p[1]; c[2] = p[2]; return 1;
+}
+static HCURSOR g_cur; static int g_cur_px;
+static void cursor_make(int client_h) {
+    int t = client_h * 24 / 1080; t = t < 16 ? 16 : t > 96 ? 96 : t;
+    if (t == g_cur_px) return;
+    const int n = t + 1;
+    BITMAPV5HEADER bh; ZeroMemory(&bh, sizeof bh);
+    bh.bV5Size = sizeof bh; bh.bV5Width = n; bh.bV5Height = -n; bh.bV5Planes = 1; bh.bV5BitCount = 32; bh.bV5Compression = BI_BITFIELDS;
+    bh.bV5RedMask = 0x00FF0000; bh.bV5GreenMask = 0x0000FF00; bh.bV5BlueMask = 0x000000FF; bh.bV5AlphaMask = 0xFF000000;
+    HDC dc = GetDC(NULL); void *bits = NULL;
+    HBITMAP col = CreateDIBSection(dc, (BITMAPINFO *)&bh, DIB_RGB_COLORS, &bits, NULL, 0); ReleaseDC(NULL, dc);
+    HBITMAP mask = CreateBitmap(n, n, 1, 1, NULL);
+    if (!col || !mask || !bits) { if (col) DeleteObject(col); if (mask) DeleteObject(mask); return; }
+    const float s = (float)t / 19.0f; uint32_t *px = (uint32_t *)bits;
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+        float r = 0, g = 0, b = 0, a = 0, c[3];
+        for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++)   /* 16 samples a pixel */
+            if (cursor_at(((float)x + (sx + 0.5f) / 4.0f) / s, ((float)y + (sy + 0.5f) / 4.0f) / s, c)) { a += 1.0f; r += c[0]; g += c[1]; b += c[2]; }
+        if (a == 0.0f) { px[y * n + x] = 0; continue; }
+        px[y * n + x] = ((uint32_t)(a / 16.0f * 255.0f + 0.5f) << 24) | ((uint32_t)(r / a) << 16) | ((uint32_t)(g / a) << 8) | (uint32_t)(b / a); }
+    ICONINFO ii = { FALSE, 0, 0, mask, col };   /* hotspot: the tip */
+    HCURSOR hc = CreateIconIndirect(&ii);
+    DeleteObject(col); DeleteObject(mask);
+    if (!hc) return;
+    if (g_cur && GetCursor() == g_cur) SetCursor(hc);   /* on screen now: swap before freeing it */
+    if (g_cur) DestroyCursor(g_cur);
+    g_cur = hc; g_cur_px = t;
+}
 static void mouse_capture(HWND h, int on) {
     if (on == g_mcap) return;
     g_mcap = on; InterlockedExchange(&g_mdx, 0); InterlockedExchange(&g_mdy, 0); g_mlb = g_mrb = 0;
@@ -818,7 +861,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_F1 || (wp == VK_ESCAPE && g_menu)) { if (!(wp == VK_ESCAPE && ui_back())) menu_set(h, !g_menu); return 0; }
         return 0;
     case WM_KILLFOCUS:   mouse_capture(h, 0); return 0;
-    case WM_SIZE: case WM_MOVE: if (g_mcap) { g_mcap = 0; mouse_capture(h, 1); } return DefWindowProcA(h, msg, wp, lp);
+    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT && g_cur) { SetCursor(g_cur); return TRUE; } return DefWindowProcA(h, msg, wp, lp);
+    case WM_SIZE: if (HIWORD(lp)) cursor_make(HIWORD(lp));   /* fall through */
+    case WM_MOVE: if (g_mcap) { g_mcap = 0; mouse_capture(h, 1); } return DefWindowProcA(h, msg, wp, lp);
     case WM_PAINT:      paint(h); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_DESTROY:    PostQuitMessage(0); return 0;
@@ -832,7 +877,7 @@ static DWORD WINAPI window_main(LPVOID arg) {
     ZeroMemory(&wc, sizeof wc);
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleA(NULL);
-    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);   /* outside the client area; inside it is g_cur (WM_SETCURSOR) */
     wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   /* the exe's icon resource 1, if any */
     wc.lpszClassName = "psprecomp_window";
     RegisterClassA(&wc);

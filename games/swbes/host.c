@@ -217,8 +217,20 @@ static void bind_note(const char *fmt, ...) {
 }
 static const unsigned g_pad_def[B_COUNT]; static unsigned g_pad_of[B_COUNT];   /* below */
 #define BIND_FLY(b) ((b) >= B_F_UP && (b) <= B_F_BOOST)
-/* What a ground vehicle seat reads besides its boost: drive, fire, aim, missiles, get out, change seat. */
-#define BIND_GND(b) (((b) >= B_FWD && (b) <= B_AIM) || (b) == B_THROW || (b) == B_USE || (b) == B_SEAT || (b) == B_AIM_TOG)
+/* Where each bind is read: one key on two binds is a clash only if they share a mode (the log and F1 > Controls). */
+enum { M_FOOT = 1, M_GND = 2, M_SEAT = 4 /* turret, walker */, M_FLY = 8, M_MENU = 16 };
+static unsigned bind_modes(int b) {
+    if (b >= B_PAUSE) return M_MENU;
+    if (BIND_FLY(b) || b == B_STUNT || b == B_AUTOPILOT) return M_FLY;
+    switch (b) {
+    case B_V_BOOST: return M_GND;
+    case B_THOLD: case B_PREVW: return M_SEAT;
+    case B_SEAT: return M_GND | M_SEAT | M_FLY;
+    case B_TARGET: return M_SEAT | M_FLY;
+    case B_TSEARCH: case B_CYCLE1: return M_FOOT | M_SEAT;
+    case B_FWD: case B_BACK: case B_LEFT: case B_RIGHT: case B_AIM: case B_AIM_TOG: return M_FOOT | M_GND | M_SEAT;
+    case B_FIRE: case B_THROW: case B_USE: return M_FOOT | M_GND | M_SEAT | M_FLY;
+    default: return M_FOOT; } }
 /* Ship binds and vehicle boost came after the on-foot ones they used to share: an ini without them takes those (-1: none). */
 static int bind_from(int b) { static const int F[] = { B_FWD, B_BACK, B_LEFT, B_RIGHT, B_SPRINT, B_CROUCH, B_JUMP };
     return b == B_V_BOOST ? B_JUMP : BIND_FLY(b) ? F[b - B_F_UP] : -1; }
@@ -271,10 +283,8 @@ static void binds_load(void) {
                 v[0] = 0; g_bind[i].vk = 0; } }
         if (!g_bind[i].vk) { if (v[0]) bind_note("Unknown key \"%s\" for %s: using %s", v, g_bind[i].id, g_bind[i].def);
             g_bind[i].vk = key_parse(g_bind[i].def, g_bind[i].name); } }
-    for (int i = 0; i < B_COUNT; i++) for (int j = i + 1; j < B_COUNT; j++)   /* one key, two actions in the same mode (play / menus) */
-        if (g_bind[i].vk && g_bind[i].vk == g_bind[j].vk && (i >= B_PAUSE) == (j >= B_PAUSE) && BIND_FLY(i) == BIND_FLY(j)
-            && !(i == B_AUTOPILOT && j == B_WACTION)   /* starfighter only / on foot only */
-            && (i != B_V_BOOST || BIND_GND(j)) && (j != B_V_BOOST || BIND_GND(i)))   /* ground vehicle only: against what a tank also reads */
+    for (int i = 0; i < B_COUNT; i++) for (int j = i + 1; j < B_COUNT; j++)   /* one key, two actions in the same mode */
+        if (g_bind[i].vk && g_bind[i].vk == g_bind[j].vk && (bind_modes(i) & bind_modes(j)))
             bind_note("%s is bound to both %s and %s", g_bind[i].name, g_bind[i].id, g_bind[j].id);
 }
 /* The F1 menu's Controls page: every bind, in an order a player reads. */
@@ -289,8 +299,8 @@ static void binds_menu(void) {
         { B_WACTION, "Reload" }, { B_USE, "Use / enter / land" }, { B_EQUIP, "Change equipment" },
         { B_RECENTER, "Recenter camera (hold)" }, { B_TSEARCH, "Target search" }, { B_THOLD, "Target hold" }, { B_HERO_YES, "Accept hero" }, { B_HERO_NO, "Decline hero" },
         { B_V_BOOST, "Boost", HEAD }, { B_SEAT, "Change seat" }, { B_PREVW, "Turret zoom" },
-        { B_F_THR_UP, "Throttle up", PSP_BIND_FLY | HEAD }, { B_F_THR_DN, "Throttle down", PSP_BIND_FLY }, { B_F_BOOST, "Boost", PSP_BIND_FLY },
-        { B_F_UP, "Nose up", PSP_BIND_FLY }, { B_F_DOWN, "Nose down", PSP_BIND_FLY }, { B_F_LEFT, "Turn left", PSP_BIND_FLY }, { B_F_RIGHT, "Turn right", PSP_BIND_FLY },
+        { B_F_THR_UP, "Throttle up", HEAD }, { B_F_THR_DN, "Throttle down" }, { B_F_BOOST, "Boost" },
+        { B_F_UP, "Nose up" }, { B_F_DOWN, "Nose down" }, { B_F_LEFT, "Turn left" }, { B_F_RIGHT, "Turn right" },
         { B_TARGET, "Lock on / cycle target" }, { B_STUNT, "Stunt" }, { B_AUTOPILOT, "Autopilot" },
         { B_PAUSE, "Pause", PSP_BIND_MENU | HEAD }, { B_SELECT, "Select (map)", PSP_BIND_MENU }, { B_CONFIRM, "Confirm", PSP_BIND_MENU | PSP_BIND_SPACE },
         { B_CANCEL, "Back", PSP_BIND_MENU | PSP_BIND_BKSP }, { B_TAB_L, "Tab left", PSP_BIND_MENU }, { B_TAB_R, "Tab right", PSP_BIND_MENU },
@@ -299,7 +309,7 @@ static void binds_menu(void) {
     };
     static psp_bind_t m[sizeof L / sizeof L[0]];
     for (size_t i = 0, h = 0; i < sizeof L / sizeof L[0]; i++) m[i] = (psp_bind_t){ g_bind[L[i].b].id, L[i].label, g_bind[L[i].b].def, L[i].flags & ~HEAD,
-        pad_bindable(L[i].b) ? psp_pad_bind_name(g_pad_def[L[i].b]) : NULL, L[i].flags & HEAD ? H[h++] : NULL };
+        pad_bindable(L[i].b) ? psp_pad_bind_name(g_pad_def[L[i].b]) : NULL, L[i].flags & HEAD ? H[h++] : NULL, bind_modes(L[i].b) };
     psp_binds_set(m, (int)(sizeof L / sizeof L[0]));
     psp_cheats_set(k_cheats, (int)(sizeof k_cheats / sizeof *k_cheats), cheat_run);
 }

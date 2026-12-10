@@ -128,11 +128,11 @@ extern int (*psp_fly_throttle)(void);   /* flying: -1 throttle up, 1 down; unset
  * F1 is never taken (PC menu). */
 enum { PSP_BIND_MENU = 1,    /* a menu bind: Space and Backspace already select / back there */
        PSP_BIND_SPACE = 4,   /* menu bind that may take Space anyway (it is select) */
-       PSP_BIND_BKSP = 8,    /* menu bind that may take Backspace anyway (it is back) */
-       PSP_BIND_FLY = 16 };  /* a starfighter bind: may share keys with on-foot ones */
+       PSP_BIND_BKSP = 8 };  /* menu bind that may take Backspace anyway (it is back) */
 typedef struct { const char *id, *label, *def; int flags;
                  const char *paddef; /* pad button in [pad] (psp_pad_bind_name), "None"; NULL: no pad bind */
-                 const char *head;   /* a section title shown above this row, or NULL */ } psp_bind_t;
+                 const char *head;   /* a section title shown above this row, or NULL */
+                 unsigned modes;     /* the game's modes that read it (its own bits): one key clashes only within a mode; 0: all */ } psp_bind_t;
 void psp_binds_set(const psp_bind_t *b, int n);
 /* Pad bind names (Xbox naming): A B X Y LB RB LT RT LS RS Up Down Left Right
  * PaddleL PaddleR FnL FnR Start Back, or None. Back + Start still opens the PC menu. */

@@ -235,8 +235,8 @@ Caps, Up, Down, Left, Right, F1-F12, LMB, RMB, Mouse3-5, WheelUp, WheelDown, or 
 hex VK (`0x..`). A wheel step is a short press of its bind; `Wheel` (either
 way) works for `next_weapon` only. With `aim` held the wheel steps the scope instead. F1 (PC menu) is refused for every bind,
 and Space / Backspace for menu binds other than `menu_confirm` / `menu_back`
-(the default is used). A key bound to two actions of the same mode (play, or
-menus) is a warning but kept. These, and unknown key names, are logged; F1 > Controls shows them. The mouse itself always aims, and
+(the default is used). A key bound to two actions read in the same mode (host.c
+`bind_modes`: on foot, ground vehicle, turret / walker, starfighter, menus) is a warning but kept. These, and unknown key names, are logged; F1 > Controls shows them. The mouse itself always aims, and
 Backspace and Space keep their fixed menu meanings (back / select). The
 window layer's PSP-button keys are remapped through `psp_key_remap`.
 

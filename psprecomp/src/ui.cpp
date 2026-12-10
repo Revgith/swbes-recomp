@@ -135,7 +135,7 @@ static void init(HWND h) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = NULL; io.LogFilename = NULL;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouseCursorChange;   /* the window's own pointer */
     ImGui_ImplWin32_Init(h);
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;   /* fed from psp_pad below (XInput and PlayStation pads) */
 }
