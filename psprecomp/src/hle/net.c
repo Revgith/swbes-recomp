@@ -5,29 +5,44 @@
  * per launch, and its datagrams travel as UDP between PCs.
  *
  * Nothing listens until the game connects (sceNetAdhocctlConnect); the socket closes on
- * disconnect. Every datagram is encrypted and authenticated (AES-256-GCM) with a key made
- * from settings.ini [lan] password and the game's ad hoc product id, so copies with another
- * password or another game cannot read or inject anything. Datagrams are accepted only from
- * private, link-local, loopback and carrier-grade NAT (Tailscale) addresses, are dropped
- * before decryption if malformed, and are replay-checked per sender. Only an authenticated
- * datagram creates any state (a peer entry). Guest memory is reached only through
- * psp_read / psp_write, which bounds every access to the PSP's own address space.
+ * disconnect. Each time it opens, a copy starts a session: a random session id and a new
+ * P-256 key pair.
  *
- * Wire format, one UDP datagram per PDP datagram:
- *   "PRA1" | session id (4, random per launch) | counter (8)          clear, authenticated
- *   group (8) | src MAC (6) | dst MAC (6) | src port (2) | dst port (2) | payload   encrypted
+ *   HELLO   (group key)  session id, MAC, public key. Sent to every LAN broadcast address,
+ *           127.0.0.1 and [lan] peers once a second, and straight back to a new sender.
+ *           The group key comes from [lan] password and a fingerprint of the build, the
+ *           game and its gameplay mods, so another password or version cannot take part.
+ *   DATA    (pair key)   the game's datagrams, one UDP datagram each, sent only to copies
+ *           that said HELLO. Each pair of sessions has its own key (ECDH of the two key
+ *           pairs, bound to the group key), so a copy with the password still cannot
+ *           read or forge what two others send each other, and nothing recorded from an
+ *           earlier session is accepted: that session's key is gone.
+ *
+ * HELLOs never reach the game, and DATA is replay-checked per session. Datagrams count only
+ * from private, link-local, loopback, carrier-grade NAT (Tailscale) and on-link addresses
+ * and from [lan] peers. Guest memory is reached only through psp_read / psp_write, which
+ * bounds every access to the PSP's own address space.
+ *
+ * Wire format (the header is in clear and authenticated; the nonce is session | counter):
+ *   "PRA2" HELLO / "PRP2" DATA (4) | fingerprint (4) | session id (4) | counter (8)
+ *   HELLO: group (8) | MAC (6) | public key X | Y (64)              encrypted
+ *   DATA:  src MAC (6) | dst MAC (6) | src port (2) | dst port (2) | payload; ports 0 0 =
+ *          a control message (the host's rules)                     encrypted
  *   GCM tag (16)
- * The nonce is session id | counter, so it never repeats for one sender.
- * A datagram that fails to authenticate is answered with a bare "PRAN" (another password).
+ * A HELLO that fails to authenticate is answered with a bare "PRAN" | fingerprint, so both
+ * sides can tell the player whether a password or a version differs.
  *
  * [lan] port (default 27660) is the first of 8 UDP ports; each copy takes the first free one,
- * so several copies run on one PC. Broadcasts go to every port of each private interface's
- * broadcast address and of 127.0.0.1. */
+ * so several copies run on one PC. */
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>   /* before anything pulls in windows.h */
 #include <ws2tcpip.h>
+#include <mstcpip.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #include <iphlpapi.h>
 #include <windows.h>
 #include <bcrypt.h>
@@ -60,19 +75,26 @@
 #define PDP_MAX     8          /* PDP sockets per game */
 #define PDP_QUEUE   64         /* datagrams held per socket; the oldest goes when full */
 #define PDP_DATA    8192       /* largest datagram (the game's buffers are 0x2000) */
-#define HDR         16         /* magic, session, counter */
-#define INNER       24         /* group, src MAC, dst MAC, ports */
+#define HDR         20         /* magic, fingerprint, session, counter */
+#define INNER       16         /* src MAC, dst MAC, ports */
 #define TAG         16
+#define PUB         64         /* P-256 public key, X | Y */
+#define HELLO       (8 + 6 + PUB)
 #define WIRE_MAX    (HDR + INNER + PDP_DATA + TAG)
 #define PORTS       8
 #define PEERS       32
+#define DIRECT      8
+#define LIVE        10000      /* ms: a peer heard from this recently is in the game */
 
 static uint8_t g_mac[6];
 static int g_state;            /* adhocctl state: 0 disconnected, 1 connected */
 static int g_failed;           /* the last connect could not open the link */
-static char g_name[17], g_pass[64];   /* [lan] name / password; read once, then kept here */
+static char g_name[17], g_pass[64], g_peers[256];   /* [lan] name / password / peers; read once, then kept here */
 static char g_group[8];
 static char g_product[10];     /* the game's ad hoc id (sceNetAdhocctlInit) */
+static char g_compat[64];      /* the host program's build (psp_lan_set_compat) */
+static int (*g_host_check)(void);
+static struct { int aim, veh; unsigned long long at; } g_rules;   /* the host's, as last heard */
 
 typedef struct { uint8_t mac[6]; uint16_t port; uint16_t len; uint8_t data[PDP_DATA]; } pdp_pkt;
 typedef struct { int used; uint16_t port; pdp_pkt *q; int head, n; } pdp_sock;
@@ -82,121 +104,7 @@ static void guest_read(uint32_t a, void *dst, size_t n) { uint8_t *d = (uint8_t 
 static void guest_write(uint32_t a, const void *src, size_t n) { const uint8_t *s = (const uint8_t *)src; for (size_t i = 0; i < n; i++) psp_write8(a + (uint32_t)i, s[i]); }
 static int mac_bcast(const uint8_t *m) { return m[0] == 0xFF && m[1] == 0xFF && m[2] == 0xFF && m[3] == 0xFF && m[4] == 0xFF && m[5] == 0xFF; }
 
-#ifdef _WIN32
-static SRWLOCK g_lock = SRWLOCK_INIT;   /* static: the PC menu may ask before psp_net_register */
-static SOCKET g_sock = INVALID_SOCKET;
-static int g_base, g_myport;
-static uint8_t g_sid[4];
-static uint64_t g_ctr;
-static BCRYPT_ALG_HANDLE g_aes;
-static BCRYPT_KEY_HANDLE g_key;
-static uint32_t g_bcast[16]; static int g_nbcast;   /* network order */
-static struct { int used; uint8_t sid[4], mac[6]; struct sockaddr_in at; uint64_t hi, win; ULONGLONG seen; } g_peer[PEERS];
-static unsigned g_bad;
-
-/* 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, 100.64/10 (CGNAT: Tailscale) */
-static int private_ip(uint32_t be) {
-    const uint32_t a = ntohl(be);
-    return (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE || (a >> 24) == 127 || (a >> 22) == (100u << 2 | 1);
-}
-
-static void interfaces(void) {
-    g_nbcast = 0;
-    ULONG sz = 16384; IP_ADAPTER_ADDRESSES *aa = (IP_ADAPTER_ADDRESSES *)malloc(sz);
-    if (aa && GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz) == ERROR_BUFFER_OVERFLOW) {
-        free(aa); aa = (IP_ADAPTER_ADDRESSES *)malloc(sz); }
-    if (aa && GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz) == NO_ERROR)
-        for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
-            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-            for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && g_nbcast < 16; u = u->Next) {
-                const uint32_t ip = ((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr;
-                const unsigned pl = u->OnLinkPrefixLength;
-                if (!private_ip(ip) || pl == 0 || pl > 30) continue;
-                g_bcast[g_nbcast++] = htonl(ntohl(ip) | (0xFFFFFFFFu >> pl));
-            }
-        }
-    free(aa);
-}
-
-/* The key: PBKDF2-HMAC-SHA256 of the password, salted with the game's ad hoc id. */
-static int make_key(void) {
-    char pw[96]; snprintf(pw, sizeof pw, "psprecomp-lan:%s", g_pass);
-    uint8_t salt[32] = "psprecomp-adhoc-v1/"; memcpy(salt + 19, g_product, 9);   /* 19 + 9 = 28 bytes of salt */
-    uint8_t k[32]; BCRYPT_ALG_HANDLE h; int ok = 0;
-    if (BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) == 0) {
-        ok = BCryptDeriveKeyPBKDF2(h, (PUCHAR)pw, (ULONG)strlen(pw), salt, 28, 100000, k, sizeof k, 0) == 0;
-        BCryptCloseAlgorithmProvider(h, 0); }
-    if (ok && !g_aes) ok = BCryptOpenAlgorithmProvider(&g_aes, BCRYPT_AES_ALGORITHM, NULL, 0) == 0
-                       && BCryptSetProperty(g_aes, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_GCM, sizeof BCRYPT_CHAIN_MODE_GCM, 0) == 0;
-    if (g_key) { BCryptDestroyKey(g_key); g_key = NULL; }
-    if (ok) ok = BCryptGenerateSymmetricKey(g_aes, &g_key, NULL, 0, k, sizeof k, 0) == 0;
-    SecureZeroMemory(k, sizeof k); SecureZeroMemory(pw, sizeof pw);
-    return ok;
-}
-
-static void net_close(void) {
-    if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; fprintf(stderr, "net: closed\n"); }
-    memset(g_peer, 0, sizeof g_peer);
-}
-
-static int net_open(void) {
-    if (g_sock != INVALID_SOCKET) return 1;
-    static int wsa; WSADATA wd; if (!wsa) wsa = WSAStartup(MAKEWORD(2, 2), &wd) == 0;
-    if (!wsa || !make_key()) { fprintf(stderr, "net: crypto/socket setup failed\n"); psp_error("Multiplayer", "Could not start the network.", 8); return 0; }
-    g_base = (int)GetPrivateProfileIntA("lan", "port", 27660, psp_ini_path());
-    if (g_base < 1024 || g_base > 65535 - PORTS) g_base = 27660;
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return 0;
-    BOOL on = TRUE; u_long nb = 1; int rb = 1 << 20;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);   /* nobody else may bind over it */
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
-    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&rb, sizeof rb);
-    ioctlsocket(s, FIONBIO, &nb);
-    g_myport = 0;
-    for (int i = 0; i < PORTS && !g_myport; i++) {
-        struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons((u_short)(g_base + i));
-        if (bind(s, (struct sockaddr *)&a, sizeof a) == 0) g_myport = g_base + i;
-    }
-    if (!g_myport) {
-        char m[96]; closesocket(s);
-        snprintf(m, sizeof m, "UDP ports %d-%d are all in use.", g_base, g_base + PORTS - 1);
-        fprintf(stderr, "net: %s\n", m); psp_error("Multiplayer", m, 8); return 0; }
-    g_sock = s;
-    BCryptGenRandom(NULL, g_sid, sizeof g_sid, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    g_ctr = 0; g_bad = 0;
-    interfaces();
-    fprintf(stderr, "net: listening on UDP %d, %d LAN interface(s)\n", g_myport, g_nbcast);
-    return 1;
-}
-
-static void sendto_port(const uint8_t *w, int n, uint32_t ip_be, int port) {
-    struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_addr.s_addr = ip_be; a.sin_port = htons((u_short)port);
-    sendto(g_sock, (const char *)w, n, 0, (struct sockaddr *)&a, sizeof a);
-}
-
-static int net_send(const uint8_t *dmac, uint16_t sport, uint16_t dport, const uint8_t *data, int len) {
-    static uint8_t pt[INNER + PDP_DATA], w[WIRE_MAX];
-    if (g_sock == INVALID_SOCKET) return 0;
-    memcpy(pt, g_group, 8); memcpy(pt + 8, g_mac, 6); memcpy(pt + 14, dmac, 6);
-    pt[20] = (uint8_t)(sport >> 8); pt[21] = (uint8_t)sport; pt[22] = (uint8_t)(dport >> 8); pt[23] = (uint8_t)dport;
-    memcpy(pt + INNER, data, (size_t)len);
-    const uint64_t c = ++g_ctr;
-    memcpy(w, "PRA1", 4); memcpy(w + 4, g_sid, 4); for (int i = 0; i < 8; i++) w[8 + i] = (uint8_t)(c >> (56 - 8 * i));
-    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai; BCRYPT_INIT_AUTH_MODE_INFO(ai);
-    ai.pbNonce = w + 4; ai.cbNonce = 12; ai.pbAuthData = w; ai.cbAuthData = HDR; ai.pbTag = w + HDR + INNER + len; ai.cbTag = TAG;
-    ULONG out = 0;
-    if (BCryptEncrypt(g_key, pt, (ULONG)(INNER + len), &ai, NULL, 0, w + HDR, (ULONG)(INNER + len), &out, 0) != 0) return 0;
-    const int n = HDR + INNER + len + TAG;
-    if (!mac_bcast(dmac))
-        for (int i = 0; i < PEERS; i++)
-            if (g_peer[i].used && !memcmp(g_peer[i].mac, dmac, 6)) {
-                sendto(g_sock, (const char *)w, n, 0, (struct sockaddr *)&g_peer[i].at, sizeof g_peer[i].at); return 1; }
-    for (int p = g_base; p < g_base + PORTS; p++) {   /* broadcast, or a MAC not heard from yet */
-        for (int b = 0; b < g_nbcast; b++) sendto_port(w, n, g_bcast[b], p);
-        if (p != g_myport) sendto_port(w, n, htonl(INADDR_LOOPBACK), p);
-    }
-    return 1;
-}
+int psp_lan_is_host(void) { return g_host_check && g_host_check(); }
 
 static void deliver(const uint8_t *smac, uint16_t sport, uint16_t dport, const uint8_t *data, int len) {
     for (int i = 0; i < PDP_MAX; i++) {
@@ -209,59 +117,353 @@ static void deliver(const uint8_t *smac, uint16_t sport, uint16_t dport, const u
     }
 }
 
-/* Another password nearby. The game's own lists just stay empty, so say why, renewed while
- * it lasts. A datagram that fails to authenticate (from = its sender) is answered with a
- * bare "PRAN", so the other side, often the one looking for games, is told too (from = NULL).
- * It carries nothing, is smaller than what prompts it and goes out at most every 2 s. */
-static ULONGLONG g_other_pass;   /* when one was last heard (psp_lan_status) */
-static void mismatch(const struct sockaddr_in *from) {
-    static ULONGLONG told, sent;
-    const ULONGLONG now = GetTickCount64();
-    g_other_pass = now;
-    if (now - told > 2000) { told = now; psp_error("Multiplayer", "A player nearby uses another password.", 5); }
-    if (from && now - sent > 2000) { sent = now; sendto(g_sock, "PRAN", 4, 0, (const struct sockaddr *)from, sizeof *from); }
-}
-
-/* Take what has arrived: authenticate, replay-check, hand to the PDP socket it is for. */
-static void net_poll(void) {
-    static uint8_t w[WIRE_MAX + 1], pt[INNER + PDP_DATA];
-    if (g_sock == INVALID_SOCKET) return;
-    for (int budget = 0; budget < 256; budget++) {
-        struct sockaddr_in from; int fl = sizeof from;
-        const int n = recvfrom(g_sock, (char *)w, sizeof w, 0, (struct sockaddr *)&from, &fl);
-        if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEWOULDBLOCK) return; continue; }   /* (ICMP port unreachable etc.) */
-        if (n == 4 && !memcmp(w, "PRAN", 4) && private_ip(from.sin_addr.s_addr)) { mismatch(NULL); continue; }
-        if (n < HDR + INNER + TAG || n > WIRE_MAX || memcmp(w, "PRA1", 4) || !private_ip(from.sin_addr.s_addr) || !memcmp(w + 4, g_sid, 4)) continue;
-        uint64_t c = 0; for (int i = 0; i < 8; i++) c = c << 8 | w[8 + i];
-        int pi = -1;
-        for (int i = 0; i < PEERS; i++) if (g_peer[i].used && !memcmp(g_peer[i].sid, w + 4, 4)) { pi = i; break; }
-        if (pi >= 0 && (c + 64 <= g_peer[pi].hi || (c <= g_peer[pi].hi && (g_peer[pi].win >> (g_peer[pi].hi - c) & 1)))) continue;   /* replayed / duplicate */
-        const int ilen = n - HDR - TAG;
-        BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai; BCRYPT_INIT_AUTH_MODE_INFO(ai);
-        ai.pbNonce = w + 4; ai.cbNonce = 12; ai.pbAuthData = w; ai.cbAuthData = HDR; ai.pbTag = w + n - TAG; ai.cbTag = TAG;
-        ULONG out = 0;
-        if (BCryptDecrypt(g_key, w + HDR, (ULONG)ilen, &ai, NULL, 0, pt, (ULONG)ilen, &out, 0) != 0) {
-            if (g_bad++ < 1 || (g_bad & (g_bad - 1)) == 0)   /* 1, 2, 4, 8, ...: say so without flooding the log */
-                fprintf(stderr, "net: %u datagram(s) failed to authenticate (another password?)\n", g_bad);
-            mismatch(&from);
-            continue; }
-        if (memcmp(pt, g_group, 8) || !memcmp(pt + 8, g_mac, 6) || (!mac_bcast(pt + 14) && memcmp(pt + 14, g_mac, 6))) continue;
-        if (pi < 0) {   /* a new peer: the slot heard from longest ago */
-            pi = 0; for (int i = 1; i < PEERS; i++) if (!g_peer[i].used || (g_peer[pi].used && g_peer[i].seen < g_peer[pi].seen)) pi = i;
-            memset(&g_peer[pi], 0, sizeof g_peer[pi]); g_peer[pi].used = 1; memcpy(g_peer[pi].sid, w + 4, 4); memcpy(g_peer[pi].mac, pt + 8, 6);
-            fprintf(stderr, "net: peer %02x:%02x:%02x:%02x:%02x:%02x at %u.%u.%u.%u:%u\n", pt[8], pt[9], pt[10], pt[11], pt[12], pt[13],
-                    from.sin_addr.S_un.S_un_b.s_b1, from.sin_addr.S_un.S_un_b.s_b2, from.sin_addr.S_un.S_un_b.s_b3, from.sin_addr.S_un.S_un_b.s_b4, ntohs(from.sin_port));
-        } else if (memcmp(g_peer[pi].mac, pt + 8, 6)) continue;   /* one session, one MAC */
-        if (c > g_peer[pi].hi) { const uint64_t d = c - g_peer[pi].hi; g_peer[pi].win = d >= 64 ? 1 : (g_peer[pi].win << d) | 1; g_peer[pi].hi = c; }
-        else g_peer[pi].win |= 1ull << (g_peer[pi].hi - c);
-        g_peer[pi].at = from; g_peer[pi].seen = GetTickCount64();
-        deliver(pt + 8, (uint16_t)(pt[20] << 8 | pt[21]), (uint16_t)(pt[22] << 8 | pt[23]), pt + INNER, ilen - INNER);
-    }
-}
+#ifdef _WIN32
+static SRWLOCK g_lock = SRWLOCK_INIT;   /* static: the PC menu may ask before psp_net_register */
+static SOCKET g_sock = INVALID_SOCKET;
+static int g_base, g_myport;
+static uint8_t g_sid[4], g_fp[4], g_pub[PUB], g_gk[32];
+static uint64_t g_ctr;
+static BCRYPT_KEY_HANDLE g_key, g_ecdh;   /* group key (HELLOs); this session's key pair */
+static uint32_t g_bcast[16]; static int g_nbcast;                       /* network order */
+static struct { uint32_t net, mask; } g_link[16]; static int g_nlink;   /* our own subnets */
+static struct sockaddr_in g_direct[DIRECT]; static int g_ndirect;       /* [lan] peers, resolved */
+typedef struct { int used; uint8_t sid[4], mac[6], pub[PUB]; struct sockaddr_in at; uint64_t hi, win; ULONGLONG seen; BCRYPT_KEY_HANDLE key; } peer_t;
+static peer_t g_peer[PEERS];
+static unsigned g_bad;
+static ULONGLONG g_hello_at, g_other[2];   /* last HELLO out; another password / version last heard */
 
 static void lock(void) { AcquireSRWLockExclusive(&g_lock); }
 static void unlock(void) { ReleaseSRWLockExclusive(&g_lock); }
 static void random_mac(void) { BCryptGenRandom(NULL, g_mac, 6, BCRYPT_USE_SYSTEM_PREFERRED_RNG); g_mac[0] = (uint8_t)((g_mac[0] & 0xFC) | 0x02); }   /* unicast, locally administered */
+
+/* 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, 100.64/10 (CGNAT: Tailscale) */
+static int private_ip(uint32_t be) {
+    const uint32_t a = ntohl(be);
+    return (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE || (a >> 24) == 127 || (a >> 22) == (100u << 2 | 1);
+}
+static int allowed(const struct sockaddr_in *f) {
+    const uint32_t a = f->sin_addr.s_addr;
+    if (private_ip(a)) return 1;
+    for (int i = 0; i < g_nlink; i++) if ((ntohl(a) & g_link[i].mask) == g_link[i].net) return 1;
+    for (int i = 0; i < g_ndirect; i++) if (g_direct[i].sin_addr.s_addr == a) return 1;
+    return 0;
+}
+
+/* Every IPv4 network this PC is on, public ones too: its broadcast address, and the subnet,
+ * whose senders are on the same link. */
+static void interfaces(void) {
+    g_nbcast = g_nlink = 0;
+    ULONG sz = 16384; IP_ADAPTER_ADDRESSES *aa = (IP_ADAPTER_ADDRESSES *)malloc(sz);
+    if (aa && GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz) == ERROR_BUFFER_OVERFLOW) {
+        free(aa); aa = (IP_ADAPTER_ADDRESSES *)malloc(sz); }
+    if (aa && GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz) == NO_ERROR)
+        for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+            for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
+                const uint32_t ip = ntohl(((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr);
+                const unsigned pl = u->OnLinkPrefixLength;
+                if (pl == 0 || pl > 32) continue;
+                const uint32_t mask = pl == 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> pl);
+                if (g_nlink < 16) { g_link[g_nlink].net = ip & mask; g_link[g_nlink].mask = mask; g_nlink++; }
+                if (pl <= 30 && g_nbcast < 16) g_bcast[g_nbcast++] = htonl(ip | ~mask);   /* /31 and /32 (VPNs) have none */
+            }
+        }
+    free(aa);
+}
+
+/* [lan] peers: "host[:port]" separated by spaces, commas or semicolons. Without a port, all
+ * 8 from [lan] port are tried. Resolved when the link opens (names: a DNS lookup). */
+static int wsa_up(void) { static volatile LONG up; WSADATA wd; if (!up && WSAStartup(MAKEWORD(2, 2), &wd) == 0) InterlockedExchange(&up, 1); return up != 0; }   /* (a second start only counts twice) */
+static int resolve_peers(const char *list, struct sockaddr_in *d) {
+    if (!wsa_up()) return 0;
+    char s[sizeof g_peers], *ctx = NULL; int nd = 0;
+    snprintf(s, sizeof s, "%s", list);
+    for (char *t = strtok_s(s, " ,;\t", &ctx); t && nd < DIRECT; t = strtok_s(NULL, " ,;\t", &ctx)) {
+        char *c = strrchr(t, ':'); int port = 0;
+        if (c) { *c = 0; port = atoi(c + 1); if (port < 1 || port > 65535) continue; }
+        struct addrinfo hint = { 0 }, *r = NULL; hint.ai_family = AF_INET; hint.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo(t, NULL, &hint, &r) || !r) continue;
+        d[nd] = *(struct sockaddr_in *)r->ai_addr; d[nd].sin_port = htons((u_short)port); nd++;
+        freeaddrinfo(r);
+    }
+    return nd;
+}
+
+/* What two copies must share to play together: the wire format, the game, this program's
+ * build and the mods that replace game files (texture-only mods do not count). */
+static void make_fp(void) {
+    char s[1024]; size_t k = (size_t)snprintf(s, sizeof s, "psprecomp-lan/2|%s|%s", g_product, g_compat);
+    for (int i = 0; i < psp_mods_count() && k < sizeof s; i++) {
+        const psp_mod_t *m = psp_mods_get(i);
+        if (m->on && m->files) k += (size_t)snprintf(s + k, sizeof s - k, "|%s %s", m->dir, m->version);
+    }
+    uint8_t h[32];
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)s, (ULONG)strlen(s), h, sizeof h) == 0) memcpy(g_fp, h, 4);
+}
+
+/* The group key: PBKDF2-HMAC-SHA256 of the password, salted with the fingerprint. */
+static int make_key(void) {
+    char pw[96]; snprintf(pw, sizeof pw, "psprecomp-lan:%s", g_pass);
+    uint8_t salt[20]; memcpy(salt, "psprecomp-adhoc-v2/", 16); memcpy(salt + 16, g_fp, 4);
+    BCRYPT_ALG_HANDLE h; int ok = 0;
+    if (BCryptOpenAlgorithmProvider(&h, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) == 0) {
+        ok = BCryptDeriveKeyPBKDF2(h, (PUCHAR)pw, (ULONG)strlen(pw), salt, sizeof salt, 100000, g_gk, sizeof g_gk, 0) == 0;
+        BCryptCloseAlgorithmProvider(h, 0); }
+    if (g_key) { BCryptDestroyKey(g_key); g_key = NULL; }
+    if (ok) ok = BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &g_key, NULL, 0, g_gk, sizeof g_gk, 0) == 0;
+    SecureZeroMemory(pw, sizeof pw);
+    return ok;
+}
+
+static void forget_peers(void) {
+    for (int i = 0; i < PEERS; i++) if (g_peer[i].key) BCryptDestroyKey(g_peer[i].key);
+    memset(g_peer, 0, sizeof g_peer);
+}
+
+/* A new session: id, counter and key pair. Whatever peers knew of the old one is useless now. */
+static int new_session(void) {
+    BCryptGenRandom(NULL, g_sid, sizeof g_sid, BCRYPT_USE_SYSTEM_PREFERRED_RNG); g_ctr = 0;
+    forget_peers();
+    if (g_ecdh) { BCryptDestroyKey(g_ecdh); g_ecdh = NULL; }
+    uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + PUB]; ULONG cb = 0;
+    if (BCryptGenerateKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, &g_ecdh, 256, 0) || BCryptFinalizeKeyPair(g_ecdh, 0)
+        || BCryptExportKey(g_ecdh, NULL, BCRYPT_ECCPUBLIC_BLOB, blob, sizeof blob, &cb, 0) || cb != sizeof blob) return 0;
+    memcpy(g_pub, blob + sizeof(BCRYPT_ECCKEY_BLOB), PUB);
+    g_hello_at = 0;
+    return 1;
+}
+
+/* The key for one pair of sessions: ECDH of the two key pairs, run through HMAC with the
+ * group key (so it also takes the password) and both session ids. Both ends get the same. */
+static BCRYPT_KEY_HANDLE pair_key(const uint8_t *pub, const uint8_t *sid) {
+    uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + PUB], raw[32], msg[4 + 32 + 8], key[32];
+    BCRYPT_ECCKEY_BLOB *b = (BCRYPT_ECCKEY_BLOB *)blob;
+    b->dwMagic = BCRYPT_ECDH_PUBLIC_P256_MAGIC; b->cbKey = 32; memcpy(blob + sizeof *b, pub, PUB);
+    BCRYPT_KEY_HANDLE pk = NULL, k = NULL; BCRYPT_SECRET_HANDLE sec = NULL; ULONG cb = 0;
+    if (BCryptImportKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, NULL, BCRYPT_ECCPUBLIC_BLOB, &pk, blob, sizeof blob, 0) == 0   /* (an off-curve point fails here) */
+        && BCryptSecretAgreement(g_ecdh, pk, &sec, 0) == 0
+        && BCryptDeriveKey(sec, BCRYPT_KDF_RAW_SECRET, NULL, raw, sizeof raw, &cb, 0) == 0 && cb == sizeof raw) {
+        const int lo = memcmp(g_sid, sid, 4) < 0;
+        memcpy(msg, "pair", 4); memcpy(msg + 4, raw, 32); memcpy(msg + 36, lo ? g_sid : sid, 4); memcpy(msg + 40, lo ? sid : g_sid, 4);
+        if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, g_gk, sizeof g_gk, msg, sizeof msg, key, sizeof key) == 0)
+            BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &k, NULL, 0, key, sizeof key, 0);
+    }
+    if (sec) BCryptDestroySecret(sec);
+    if (pk) BCryptDestroyKey(pk);
+    SecureZeroMemory(raw, sizeof raw); SecureZeroMemory(msg, sizeof msg); SecureZeroMemory(key, sizeof key);
+    return k;
+}
+
+/* Header + encrypt pt (n bytes) into w: the datagram's length, or 0. */
+static int seal(BCRYPT_KEY_HANDLE k, const char *magic, const uint8_t *pt, int n, uint8_t *w) {
+    const uint64_t c = ++g_ctr;
+    memcpy(w, magic, 4); memcpy(w + 4, g_fp, 4); memcpy(w + 8, g_sid, 4);
+    for (int i = 0; i < 8; i++) w[12 + i] = (uint8_t)(c >> (56 - 8 * i));
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai; BCRYPT_INIT_AUTH_MODE_INFO(ai);
+    ai.pbNonce = w + 8; ai.cbNonce = 12; ai.pbAuthData = w; ai.cbAuthData = HDR; ai.pbTag = w + HDR + n; ai.cbTag = TAG;
+    ULONG out = 0;
+    return BCryptEncrypt(k, (PUCHAR)pt, (ULONG)n, &ai, NULL, 0, w + HDR, (ULONG)n, &out, 0) == 0 ? HDR + n + TAG : 0;
+}
+/* Authenticate and decrypt datagram w (n bytes) into pt: the plaintext's length, or -1. */
+static int unseal(BCRYPT_KEY_HANDLE k, uint8_t *w, int n, uint8_t *pt) {
+    const int m = n - HDR - TAG;
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO ai; BCRYPT_INIT_AUTH_MODE_INFO(ai);
+    ai.pbNonce = w + 8; ai.cbNonce = 12; ai.pbAuthData = w; ai.cbAuthData = HDR; ai.pbTag = w + n - TAG; ai.cbTag = TAG;
+    ULONG out = 0;
+    return m >= 0 && BCryptDecrypt(k, w + HDR, (ULONG)m, &ai, NULL, 0, pt, (ULONG)m, &out, 0) == 0 ? m : -1;
+}
+
+static void send_to(const uint8_t *w, int n, const struct sockaddr_in *a) { sendto(g_sock, (const char *)w, n, 0, (const struct sockaddr *)a, sizeof *a); }
+static void send_ports(const uint8_t *w, int n, uint32_t ip_be) {   /* all 8 ports of one address */
+    for (int p = g_base; p < g_base + PORTS; p++) {
+        if (ip_be == htonl(INADDR_LOOPBACK) && p == g_myport) continue;
+        struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_addr.s_addr = ip_be; a.sin_port = htons((u_short)p);
+        send_to(w, n, &a);
+    }
+}
+
+/* HELLO to one address, or (to = NULL) to everyone who might be in the game. */
+static void hello(const struct sockaddr_in *to) {
+    uint8_t pt[HELLO], w[HDR + HELLO + TAG];
+    memcpy(pt, g_group, 8); memcpy(pt + 8, g_mac, 6); memcpy(pt + 14, g_pub, PUB);
+    const int n = seal(g_key, "PRA2", pt, HELLO, w);
+    if (!n) return;
+    if (to) { send_to(w, n, to); return; }
+    g_hello_at = GetTickCount64();
+    for (int b = 0; b < g_nbcast; b++) send_ports(w, n, g_bcast[b]);
+    send_ports(w, n, htonl(INADDR_LOOPBACK));
+    for (int d = 0; d < g_ndirect; d++) if (g_direct[d].sin_port) send_to(w, n, &g_direct[d]); else send_ports(w, n, g_direct[d].sin_addr.s_addr);
+}
+
+static int live(const peer_t *p, ULONGLONG now) { return p->used && p->key && now - p->seen < LIVE; }
+
+static void pair_send(const peer_t *p, const uint8_t *dmac, uint16_t sport, uint16_t dport, const uint8_t *data, int len) {
+    static uint8_t pt[INNER + PDP_DATA], w[WIRE_MAX];
+    memcpy(pt, g_mac, 6); memcpy(pt + 6, dmac, 6);
+    pt[12] = (uint8_t)(sport >> 8); pt[13] = (uint8_t)sport; pt[14] = (uint8_t)(dport >> 8); pt[15] = (uint8_t)dport;
+    memcpy(pt + INNER, data, (size_t)len);
+    const int n = seal(p->key, "PRP2", pt, INNER + len, w);
+    if (n) send_to(w, n, &p->at);
+}
+
+/* The host's rules, to one client: settings every player in the game uses. */
+static void send_rules(const peer_t *p) {
+    const psp_settings_t *s = psp_settings();
+    const uint8_t r[3] = { 3, (uint8_t)s->aim_assist, (uint8_t)s->veh_assist };
+    pair_send(p, p->mac, 0, 0, r, sizeof r);
+}
+static void control(const uint8_t *d, int n) {
+    if (n >= 3 && d[0] == 3 && d[1] <= 2 && d[2] <= 1 && !psp_lan_is_host()) {
+        g_rules.aim = d[1]; g_rules.veh = d[2]; g_rules.at = GetTickCount64(); }
+}
+
+static void net_close(void) {
+    if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; fprintf(stderr, "net: closed\n"); }
+    forget_peers(); g_rules.at = 0;
+}
+
+static int net_open(void) {
+    if (g_sock != INVALID_SOCKET) return 1;
+    const int wsa = wsa_up();
+    make_fp();
+    if (!wsa || !make_key() || !new_session()) { fprintf(stderr, "net: crypto/socket setup failed\n"); psp_error("Multiplayer", "Could not start the network.", 8); return 0; }
+    g_base = (int)GetPrivateProfileIntA("lan", "port", 27660, psp_ini_path());
+    if (g_base < 1024 || g_base > 65535 - PORTS) g_base = 27660;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return 0;
+    BOOL on = TRUE, off = FALSE; u_long nb = 1; int rb = 1 << 20; DWORD br = 0;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);   /* nobody else may bind over it */
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&rb, sizeof rb);
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &br, NULL, NULL);   /* an ICMP "port unreachable" is not an error here */
+    ioctlsocket(s, FIONBIO, &nb);
+    g_myport = 0;
+    for (int i = 0; i < PORTS && !g_myport; i++) {
+        struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons((u_short)(g_base + i));
+        if (bind(s, (struct sockaddr *)&a, sizeof a) == 0) g_myport = g_base + i;
+    }
+    if (!g_myport) {
+        char m[96]; closesocket(s);
+        snprintf(m, sizeof m, "UDP ports %d-%d are all in use.", g_base, g_base + PORTS - 1);
+        fprintf(stderr, "net: %s\n", m); psp_error("Multiplayer", m, 8); return 0; }
+    g_sock = s; g_bad = 0; g_other[0] = g_other[1] = 0;
+    interfaces();
+    fprintf(stderr, "net: listening on UDP %d, %d network(s), %d direct address(es), id %02x%02x%02x%02x\n",
+            g_myport, g_nbcast, g_ndirect, g_fp[0], g_fp[1], g_fp[2], g_fp[3]);
+    hello(NULL);
+    return 1;
+}
+
+/* Another password (ver 0) or version (ver 1) nearby. The game's own lists just stay empty,
+ * so say why, renewed while it lasts. A HELLO that failed (from = its sender) is answered
+ * with "PRAN" | fingerprint, so the other side is told too. That carries nothing secret, is
+ * smaller than what prompts it and goes out at most every 2 s. */
+static void mismatch(int ver, const struct sockaddr_in *from) {
+    static ULONGLONG told, sent;
+    const ULONGLONG now = GetTickCount64();
+    g_other[ver] = now;
+    if (now - told > 2000) { told = now; psp_error("Multiplayer", ver ? "A player nearby has another version or other mods." : "A player nearby uses another password.", 5); }
+    if (from && now - sent > 2000) { uint8_t r[8]; sent = now; memcpy(r, "PRAN", 4); memcpy(r + 4, g_fp, 4); send_to(r, sizeof r, from); }
+}
+
+static peer_t *find_peer(const uint8_t *sid) {
+    for (int i = 0; i < PEERS; i++) if (g_peer[i].used && !memcmp(g_peer[i].sid, sid, 4)) return &g_peer[i];
+    return NULL;
+}
+static int replayed(const peer_t *p, uint64_t c) { return c + 64 <= p->hi || (c <= p->hi && (p->win >> (p->hi - c) & 1)); }
+static void heard(peer_t *p, uint64_t c, const struct sockaddr_in *from) {
+    if (c > p->hi) { const uint64_t d = c - p->hi; p->win = d >= 64 ? 1 : (p->win << d) | 1; p->hi = c; }
+    else p->win |= 1ull << (p->hi - c);
+    p->at = *from; p->seen = GetTickCount64();
+}
+/* A session we have not met. Its MAC may not be one another session uses right now, unless
+ * it comes from that one's address (the same copy, back online with a new session). The
+ * slot: a free one, else the one heard from longest ago that is no longer in the game. */
+static peer_t *new_peer(const uint8_t *sid, const uint8_t *mac, const uint8_t *pub, const struct sockaddr_in *from) {
+    const ULONGLONG now = GetTickCount64(); peer_t *slot = NULL;
+    for (int i = 0; i < PEERS && !slot; i++) {
+        peer_t *q = &g_peer[i];
+        if (!q->used || memcmp(q->mac, mac, 6)) continue;
+        if (live(q, now) && (q->at.sin_addr.s_addr != from->sin_addr.s_addr || q->at.sin_port != from->sin_port)) return NULL;
+        slot = q;
+    }
+    for (int i = 0; i < PEERS && !slot; i++) if (!g_peer[i].used) slot = &g_peer[i];
+    if (!slot)
+        for (int i = 0; i < PEERS; i++) if (!live(&g_peer[i], now) && (!slot || g_peer[i].seen < slot->seen)) slot = &g_peer[i];
+    if (!slot) return NULL;   /* all in the game */
+    BCRYPT_KEY_HANDLE k = pair_key(pub, sid);
+    if (!k) return NULL;
+    if (slot->key) BCryptDestroyKey(slot->key);
+    memset(slot, 0, sizeof *slot);
+    slot->used = 1; slot->key = k; memcpy(slot->sid, sid, 4); memcpy(slot->mac, mac, 6); memcpy(slot->pub, pub, PUB);
+    return slot;
+}
+
+static int net_send(const uint8_t *dmac, uint16_t sport, uint16_t dport, const uint8_t *data, int len) {
+    if (g_sock == INVALID_SOCKET) return 0;
+    const ULONGLONG now = GetTickCount64(); const int bc = mac_bcast(dmac); int sent = 0;
+    for (int i = 0; i < PEERS; i++)
+        if (live(&g_peer[i], now) && (bc || !memcmp(g_peer[i].mac, dmac, 6))) { pair_send(&g_peer[i], dmac, sport, dport, data, len); sent = 1; if (!bc) break; }
+    if (!sent && now - g_hello_at > 250) hello(NULL);   /* nobody to send it to yet: be found sooner */
+    return 1;
+}
+
+/* Once a second: HELLO everywhere; the host's rules to every client. */
+static void tick(void) {
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_hello_at < 1000) return;
+    hello(NULL);
+    if (psp_netplay && psp_lan_is_host())
+        for (int i = 0; i < PEERS; i++) if (live(&g_peer[i], now)) send_rules(&g_peer[i]);
+}
+
+/* Take what has arrived. HELLOs make peers; DATA from them goes to the PDP socket it is for. */
+static void net_poll(void) {
+    static uint8_t w[WIRE_MAX + 1], pt[INNER + PDP_DATA];
+    static ULONGLONG unknown_at;
+    if (g_sock == INVALID_SOCKET) return;
+    tick();
+    for (int budget = 0; budget < 256; budget++) {
+        struct sockaddr_in from; int fl = sizeof from;
+        const int n = recvfrom(g_sock, (char *)w, sizeof w, 0, (struct sockaddr *)&from, &fl);
+        if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEWOULDBLOCK) return; continue; }
+        if (!allowed(&from)) continue;
+        if (n == 8 && !memcmp(w, "PRAN", 4)) { mismatch(memcmp(w + 4, g_fp, 4) != 0, NULL); continue; }
+        if (n < HDR + TAG || n > WIRE_MAX || !memcmp(w + 8, g_sid, 4)) continue;
+        const int hel = !memcmp(w, "PRA2", 4);
+        if (!hel && memcmp(w, "PRP2", 4)) continue;
+        if (memcmp(w + 4, g_fp, 4)) { if (hel) mismatch(1, &from); continue; }
+        uint64_t c = 0; for (int i = 0; i < 8; i++) c = c << 8 | w[12 + i];
+        peer_t *p = find_peer(w + 8);
+        if (p && replayed(p, c)) continue;
+        if (hel) {
+            if (n != HDR + HELLO + TAG) continue;
+            if (unseal(g_key, w, n, pt) < 0) {
+                if (g_bad++ < 1 || (g_bad & (g_bad - 1)) == 0)   /* 1, 2, 4, 8, ...: say so without flooding the log */
+                    fprintf(stderr, "net: %u HELLO(s) failed to authenticate (another password?)\n", g_bad);
+                mismatch(0, &from); continue; }
+            if (memcmp(pt, g_group, 8) || !memcmp(pt + 8, g_mac, 6)) continue;
+            if (p) { if (!memcmp(p->mac, pt + 8, 6) && !memcmp(p->pub, pt + 14, PUB)) heard(p, c, &from); continue; }   /* a session keeps its MAC and key */
+            if (!(p = new_peer(w + 8, pt + 8, pt + 14, &from))) continue;
+            heard(p, c, &from);
+            fprintf(stderr, "net: peer %02x:%02x:%02x:%02x:%02x:%02x at %u.%u.%u.%u:%u\n", p->mac[0], p->mac[1], p->mac[2], p->mac[3], p->mac[4], p->mac[5],
+                    from.sin_addr.S_un.S_un_b.s_b1, from.sin_addr.S_un.S_un_b.s_b2, from.sin_addr.S_un.S_un_b.s_b3, from.sin_addr.S_un.S_un_b.s_b4, ntohs(from.sin_port));
+            hello(&from);   /* so it knows us now too, not at its next round */
+            if (psp_netplay && psp_lan_is_host()) send_rules(p);
+            continue;
+        }
+        if (!p) {   /* DATA from a session we do not know (we went offline and back): say who we are now */
+            const ULONGLONG now = GetTickCount64();
+            if (now - unknown_at > 1000) { unknown_at = now; hello(&from); }
+            continue; }
+        const int m = unseal(p->key, w, n, pt);
+        if (m < INNER || memcmp(pt, p->mac, 6) || (!mac_bcast(pt + 6) && memcmp(pt + 6, g_mac, 6))) continue;
+        heard(p, c, &from);
+        const uint16_t sp = (uint16_t)(pt[12] << 8 | pt[13]), dp = (uint16_t)(pt[14] << 8 | pt[15]);
+        if (!sp && !dp) control(pt + INNER, m - INNER);
+        else deliver(pt, sp, dp, pt + INNER, m - INNER);
+    }
+}
 #else
 static int net_open(void) { return 0; }
 static void net_close(void) {}
@@ -305,6 +507,7 @@ static void lan_load(void) {
     }
 #ifdef _WIN32
     GetPrivateProfileStringA("lan", "password", "", g_pass, sizeof g_pass, psp_ini_path());
+    GetPrivateProfileStringA("lan", "peers", "", g_peers, sizeof g_peers, psp_ini_path());
 #endif
 }
 const char *psp_lan_name(void) { lan_load(); return g_name; }
@@ -320,9 +523,32 @@ void psp_lan_set_password(const char *s) {
     lock();
     snprintf(g_pass, sizeof g_pass, "%s", s);
 #ifdef _WIN32
-    if (g_sock != INVALID_SOCKET) { make_key(); memset(g_peer, 0, sizeof g_peer); g_other_pass = 0; }   /* live: switch now */
+    if (g_sock != INVALID_SOCKET) { make_key(); new_session(); g_other[0] = g_other[1] = 0; hello(NULL); }   /* live: switch now */
 #endif
     unlock(); ini_put("password", g_pass);
+}
+const char *psp_lan_peers(void) { lan_load(); return g_peers; }
+void psp_lan_set_peers(const char *s) {
+    lan_load(); if (!s) s = "";
+    if (!strcmp(s, g_peers)) return;
+    snprintf(g_peers, sizeof g_peers, "%s", s); ini_put("peers", g_peers);
+#ifdef _WIN32
+    struct sockaddr_in d[DIRECT]; const int nd = resolve_peers(g_peers, d);   /* (DNS: outside the lock) */
+    lock(); memcpy(g_direct, d, sizeof d); g_ndirect = nd; if (g_sock != INVALID_SOCKET) hello(NULL); unlock();
+#endif
+}
+void psp_lan_set_compat(const char *build) { snprintf(g_compat, sizeof g_compat, "%s", build ? build : ""); }
+void psp_lan_set_host_check(int (*is_host)(void)) { g_host_check = is_host; }
+int psp_lan_ruled(void) {
+#ifdef _WIN32
+    return psp_netplay && g_rules.at && GetTickCount64() - g_rules.at < 5000 && !psp_lan_is_host();
+#else
+    return 0;
+#endif
+}
+int psp_lan_rule(int which, int mine) {
+    if (!psp_lan_ruled()) return mine;
+    return which == PSP_LAN_AIM_ASSIST ? g_rules.aim : which == PSP_LAN_VEH_ASSIST ? g_rules.veh : mine;
 }
 int psp_lan_status(int *players, int *port) {
     int n = 0, st = 0, pt = 0;
@@ -330,8 +556,10 @@ int psp_lan_status(int *players, int *port) {
 #ifdef _WIN32
     if (g_sock != INVALID_SOCKET) {
         st = 1; pt = g_myport; const ULONGLONG now = GetTickCount64();
-        for (int i = 0; i < PEERS; i++) if (g_peer[i].used && now - g_peer[i].seen < 10000) n++;
-        if (!n && g_other_pass && now - g_other_pass < 10000) st = 2;
+        for (int i = 0; i < PEERS; i++) if (live(&g_peer[i], now)) n++;
+        if (!n && g_other[1] && now - g_other[1] < 10000) st = 3;
+        else if (!n && g_other[0] && now - g_other[0] < 10000) st = 2;
+        else if (!n && !g_nbcast && !g_ndirect) st = 4;
     } else if (g_failed) st = -1;
 #endif
     unlock();
@@ -368,7 +596,13 @@ static void hle_AdhocctlInit(void) {   /* (stack, prio, product { int type; char
 }
 static void hle_AdhocctlConnect(void) {
     if (!psp_arg(0)) { psp_ret(E_ADHOCCTL_INVALID_ARG); return; }
+#ifdef _WIN32
+    struct sockaddr_in d[DIRECT]; lan_load(); const int nd = resolve_peers(g_peers, d);   /* (DNS: outside the lock) */
+#endif
     lock();
+#ifdef _WIN32
+    memcpy(g_direct, d, sizeof d); g_ndirect = nd;
+#endif
     guest_read(psp_arg(0), g_group, 8);
     for (int i = 0; i < 8; i++) if (!g_group[i]) { memset(g_group + i, 0, (size_t)(8 - i)); break; }
     const int ok = net_open();

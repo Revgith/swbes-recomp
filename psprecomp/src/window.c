@@ -3,6 +3,7 @@
 #include "psprecomp/window.h"
 #include "psprecomp/hle.h"
 #include "psprecomp/mods.h"
+#include "psprecomp/lan.h"
 #include "ui.h"
 
 #ifdef _WIN32
@@ -405,9 +406,10 @@ void psp_binds_set(const psp_bind_t *b, int n) { g_binds = b; g_nbinds = n > 64 
 int ui_nbinds(void) { return g_nbinds; }
 static const psp_cheat_t *g_cheats; static int g_ncheats; static void (*g_cheat_run)(const char *);
 void psp_cheats_set(const psp_cheat_t *c, int n, void (*run)(const char *)) { g_cheats = c; g_ncheats = n; g_cheat_run = run; }
-int ui_ncheats(void) { return g_cheat_run && !psp_netplay ? g_ncheats : 0; }
+static int cheats_ok(void) { return g_cheat_run && (!psp_netplay || psp_lan_is_host()); }   /* network game: the host only */
+int ui_ncheats(void) { return cheats_ok() ? g_ncheats : 0; }
 const char *ui_cheat(int i) { return g_cheats[i].label; }
-void ui_cheat_run(int i) { if (g_cheat_run && !psp_netplay) g_cheat_run(g_cheats[i].cmd); }
+void ui_cheat_run(int i) { if (cheats_ok()) g_cheat_run(g_cheats[i].cmd); }
 const psp_bind_t *ui_bind(int i) { return &g_binds[i]; }
 const char *ui_bval(int i) { return g_bval[i]; }
 void ui_binds_read(void) {
@@ -510,19 +512,19 @@ void psp_window_view(int *w, int *h) { *w = g_view_w; *h = g_view_h; }
  * (psp_wide, up to 32:9) and the game draws a wider view into it; a narrower
  * one (down to 5:4, psp_wide < 1) is filled top to bottom with a taller view. */
 volatile float psp_wide = 1.0f;
-static void view_rect(int cw, int ch, int *x0, int *y0, int *w, int *hh) {
+static void view_rect(int cw, int ch, int *x0, int *y0, int *w, int *hh, int shown) {   /* shown: the real window, which sets psp_wide */
     float k = 1.0f;
     if (g_set.widescreen && !g_movie_on && ch > 0) { k = (float)cw * H / ((float)ch * W); k = k < 0.7f ? 0.7f : k > 2.0f ? 2.0f : k; }
-    if (k != psp_wide) psp_wide = k;
+    if (shown && k != psp_wide) psp_wide = k;
     *w = cw; *hh = (int)(cw * H / (W * k));
     if (*hh > ch) { *hh = ch; *w = (int)(ch * W * k / H); }
     *x0 = (cw - *w) / 2; *y0 = (ch - *hh) / 2;
 }
 
 /* Everything shown, into an off-screen DC of cw x ch. */
-static void compose(HDC dc, uint32_t *px, int cw, int ch) {
-    int w, hh, x0, y0; view_rect(cw, ch, &x0, &y0, &w, &hh);
-    g_view_w = w; g_view_h = hh;
+static void compose(HDC dc, uint32_t *px, int cw, int ch, int shown) {   /* shown: the real window (sets the size the GPU renders for) */
+    int w, hh, x0, y0; view_rect(cw, ch, &x0, &y0, &w, &hh, shown);
+    if (shown) { g_view_w = w; g_view_h = hh; }   /* the paint bench at another size made both flip each frame: the view shook */
     PatBlt(dc, 0, 0, cw, y0, BLACKNESS);
     PatBlt(dc, 0, y0 + hh, cw, ch - y0 - hh, BLACKNESS);
     PatBlt(dc, 0, 0, x0, ch, BLACKNESS);
@@ -599,7 +601,7 @@ static void paint(HWND h) {
     /* Drawn off-screen, then one blit: no flicker under the overlay. */
     static HDC dc; static HBITMAP bm; static uint32_t *px; static int bw, bh;
     if (bw != r.right || bh != r.bottom) { px = dib(&dc, &bm, r.right, r.bottom); bw = r.right; bh = r.bottom; }
-    if (px) { compose(dc, px, r.right, r.bottom); BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY); }
+    if (px) { compose(dc, px, r.right, r.bottom, 1); BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY); }
     EndPaint(h, &ps);
 #ifdef PSPRECOMP_DEV
     { static int on = -1; if (on < 0) on = getenv("PSPRECOMP_FPSLOG") != NULL;   /* long gaps between paints */
@@ -618,7 +620,7 @@ static void paint_bench(void) {
         if (bw > 0) bpx = dib(&dc, &bm, bw, bh); if (!bpx) bw = 0; }
     if (bw <= 0) return;
     LARGE_INTEGER a, b, f; QueryPerformanceCounter(&a);
-    compose(dc, bpx, bw, bh); GdiFlush();
+    compose(dc, bpx, bw, bh, 0); GdiFlush();
     QueryPerformanceCounter(&b); QueryPerformanceFrequency(&f);
     tsum += (double)(b.QuadPart - a.QuadPart) / f.QuadPart * 1e3;
     if (++n >= (g_menu ? 120 : 300)) { fprintf(stderr, "paint: %.3f ms avg at %dx%d%s (ui %.3f)\n", tsum / n, bw, bh, g_menu ? " (menu)" : "", g_ui_ms / n); tsum = 0; n = 0; g_ui_ms = 0; }
@@ -667,7 +669,7 @@ void psp_ui_take(int *clicks, int *rclicks, int *wheel, int *moved) {
 /* Client pixel -> PSP pixel (x16), through the same letterbox as paint(). */
 static void track_cursor(HWND h, int mx, int my) {
     RECT r; GetClientRect(h, &r);
-    int w, hh, x0, y0; view_rect(r.right, r.bottom, &x0, &y0, &w, &hh);
+    int w, hh, x0, y0; view_rect(r.right, r.bottom, &x0, &y0, &w, &hh, 1);
     if (w <= 0 || hh <= 0) return;
     /* the UI is drawn narrowed by 1/psp_wide around x 240 (wider screens), or
      * squeezed by psp_wide around y 136 (narrower ones) */

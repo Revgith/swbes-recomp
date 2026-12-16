@@ -229,11 +229,16 @@ static void options(psp_settings_t *s) {
     row("Stick sensitivity", "Controller look speed."); ch |= sens("##pads", &s->pad_sens);
     row("Vehicle sensitivity", "Extra aim speed in ships, tanks, turrets and walkers, on top of mouse or stick sensitivity."); ch |= sens("##vehs", &s->veh_sens);
     row("Invert look", "Flip up and down look."); ch |= check("##inv", &s->invert);
-    { static const int V[] = {1, 2, 0}; int k = s->aim_assist == 2 ? 1 : s->aim_assist ? 0 : 2;
-      row("Aim assist", "Aim slows down and pulls onto targets. Health bars only keeps target health bars without aim help.");
-      if (combo("##aim", &k, 3, [](int i, char *b, size_t n) { snprintf(b, n, "%s", i == 0 ? "On" : i == 1 ? "Health bars only" : "Off"); })) { s->aim_assist = V[k]; ch = true; } }
+    const bool ruled = psp_lan_ruled();   /* a network game: the host's aim assist settings apply */
+    { static const int V[] = {1, 2, 0}; const int a = psp_lan_rule(PSP_LAN_AIM_ASSIST, s->aim_assist); int k = a == 2 ? 1 : a ? 0 : 2;
+      row("Aim assist", ruled ? "Set by the host." : "Aim slows down and pulls onto targets. Health bars only keeps target health bars without aim help.");
+      ImGui::BeginDisabled(ruled);
+      if (combo("##aim", &k, 3, [](int i, char *b, size_t n) { snprintf(b, n, "%s", i == 0 ? "On" : i == 1 ? "Health bars only" : "Off"); })) { s->aim_assist = V[k]; ch = true; }
+      ImGui::EndDisabled(); }
     row("Camera recenter", "Camera eases back to level on its own."); ch |= check("##recenter", &s->recenter);
-    row("Vehicle aim assist", "Vehicle shots go to the locked target. Off makes aiming much harder."); ch |= check("##vassist", &s->veh_assist);
+    { int v = psp_lan_rule(PSP_LAN_VEH_ASSIST, s->veh_assist);
+      row("Vehicle aim assist", ruled ? "Set by the host." : "Vehicle shots go to the locked target. Off makes aiming much harder.");
+      ImGui::BeginDisabled(ruled); if (check("##vassist", &v)) { s->veh_assist = v; ch = true; } ImGui::EndDisabled(); }
     { int k = clampi(s->prompts, 0, NPROMPT - 1); row("Button prompts", "Button icons in prompts. Auto follows the device you used last."); if (combo("##prompts", &k, NPROMPT, prompt_name)) { s->prompts = k; ch = true; } }
     static bool ask_restart;
     { int k = clampi(s->language - 1, 0, NLANG - 1); row("Language", "Game text and cutscene language. Needs a restart."); if (combo("##lang", &k, NLANG, lang_name)) { s->language = k + 1; ch = true; ask_restart = true; } }
@@ -270,9 +275,9 @@ static void options(psp_settings_t *s) {
 /* LAN play: the game's Multiplayer > Ad Hoc runs over the network (hle/net.c). */
 static int name_char(ImGuiInputTextCallbackData *d) { return d->EventChar < 0x20 || d->EventChar > 0x7E; }   /* printable ASCII only */
 static void multiplayer(void) {
-    static char name[17], pass[64]; static bool show;
+    static char name[17], pass[64], peers[256]; static bool show;
     if (!ImGui::IsAnyItemActive()) {   /* (re)read while nothing is being typed */
-        snprintf(name, sizeof name, "%s", psp_lan_name()); snprintf(pass, sizeof pass, "%s", psp_lan_password()); }
+        snprintf(name, sizeof name, "%s", psp_lan_name()); snprintf(pass, sizeof pass, "%s", psp_lan_password()); snprintf(peers, sizeof peers, "%s", psp_lan_peers()); }
     if (!ImGui::BeginTable("mp", 2, ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.2f);
@@ -284,15 +289,19 @@ static void multiplayer(void) {
     ImGui::InputText("##pass", pass, sizeof pass, show ? 0 : ImGuiInputTextFlags_Password);
     if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_password(pass);
     ImGui::SameLine(); ImGui::Checkbox("Show", &show);
+    row("Other PCs", "Addresses or names of PCs to reach directly, for VPNs such as Tailscale. Separate with spaces.");
+    ImGui::InputText("##peers", peers, sizeof peers);
+    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_peers(peers);
     int n = 0, port = 0; const int st = psp_lan_status(&n, &port);
     row("Status", "Allow swbes.exe on private networks if Windows Firewall asks.");
-    if (st == 2) {
-        ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.15f, 1.0f), "Another password is in use nearby");
+    static const ImVec4 amber(0.95f, 0.70f, 0.15f, 1.0f);
+    if (st >= 2 && st <= 4) {
+        ImGui::TextColored(amber, "%s", st == 2 ? "Another password is in use nearby" : st == 3 ? "Another version or other mods in use nearby" : "No network found, this PC only");
         ImGui::SetItemTooltip("UDP port %d", port);
     } else if (st > 0) {
         if (n) ImGui::Text("Online, %d other player%s", n, n == 1 ? "" : "s"); else ImGui::TextUnformatted("Online, no other players yet");
         ImGui::SetItemTooltip("UDP port %d", port);
-    } else if (st < 0) ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.15f, 1.0f), "Could not go online");
+    } else if (st < 0) ImGui::TextColored(amber, "Could not go online");
     else ImGui::TextDisabled("Offline");
     tip_end();
     ImGui::EndTable();

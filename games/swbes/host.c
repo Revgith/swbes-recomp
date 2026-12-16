@@ -20,6 +20,9 @@
 #include <psprecomp/render.h>
 #include <psprecomp/dispatch.h>
 #include <psprecomp/lan.h>
+#ifndef SWBES_VERSION
+#define SWBES_VERSION "dev"
+#endif
 
 #include <windows.h>
 #include <io.h>
@@ -125,6 +128,10 @@ static void cheat_run(const char *cmd) {
     if (g_con_ready) return;   /* one at a time: the last is still queued */
     snprintf(g_con, sizeof g_con, "%s\n", cmd); g_con_ready = 1;
 }
+/* This copy hosts the network game: the game's server object, what its console checks for
+ * "only available on servers" (0x3247D0). Live in a LAN game: set on the host, 0 on a
+ * client; 0x495FB8, the client object, is set on both (a host also plays). */
+static int is_server(void) { return psp_read32(0x00495FB4u) != 0; }
 static uint32_t obj_id(uint32_t o) { return psp_read32(o + 0x434); }
 static uint32_t g_want_vt = 0x00428A60u;   /* the class "board" without an id takes: flyers, or 0x42AA00 hover tanks ("board tank") */
 static void list_vehicles(uint32_t want, uint32_t *found) {
@@ -313,6 +320,8 @@ static void binds_menu(void) {
         pad_bindable(L[i].b) ? psp_pad_bind_name(g_pad_def[L[i].b]) : NULL, L[i].flags & HEAD ? H[h++] : NULL, bind_modes(L[i].b) };
     psp_binds_set(m, (int)(sizeof L / sizeof L[0]));
     psp_cheats_set(k_cheats, (int)(sizeof k_cheats / sizeof *k_cheats), cheat_run);
+    psp_lan_set_compat("swbes " SWBES_VERSION);
+    psp_lan_set_host_check(is_server);
 }
 /* Controller: each action also has a pad button (Xbox names; a PlayStation
  * pad's Cross is A, Circle B, Square X, Triangle Y). Right trigger fires and
@@ -2016,6 +2025,9 @@ static void get_target_hook(uint32_t addr) {
     g_fire_soldier = 0; psp_cpu.r[2] = 999; psp_trace_skip = 1;
     if (TGTDBG) fprintf(stderr, "fire: no target for %08X\n", psp_cpu.r[4]);
 }
+/* Aim assist settings in play: in a network game, the host's (psp_lan_rule). */
+static int aim_assist(void) { return psp_lan_rule(PSP_LAN_AIM_ASSIST, psp_settings()->aim_assist); }
+static int veh_assist(void) { return psp_lan_rule(PSP_LAN_VEH_ASSIST, psp_settings()->veh_assist); }
 static void gt_hook_on(void) { static int on; if (!on) { on = 1; void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(psp_read32(0x00425210u + 348), get_target_hook); } }
 /* Auto-track: with a target in its cone, no aim input for a moment and no scope,
  * the soldier controller (0x211A24) sets +0x180 bit 0x8000, drops the stick and
@@ -2024,7 +2036,7 @@ static void gt_hook_on(void) { static int on; if (!on) { on = 1; void psp_trace_
  * camera is never turned. */
 static void track_gate_hook(uint32_t addr) {
     extern int psp_trace_skip; (void)addr;
-    if (psp_cpu.r[4] != g_player_soldier || psp_settings()->aim_assist != 2) return;
+    if (psp_cpu.r[4] != g_player_soldier || aim_assist() != 2) return;
     psp_cpu.r[2] = 0; psp_trace_skip = 1;
 }
 /* The fire routine aims a soldier's shot at +0x108 (the lock target the
@@ -2056,19 +2068,19 @@ static void fire_aim_hook(uint32_t addr) {
     g_fire_last = psp_game_frames;
 #endif
     if (psp_read32(o) == 0x00425210u) {
-        if (psp_settings()->aim_assist != 2) return;
+        if (aim_assist() != 2) return;
         gt_hook_on();
         g_fire_soldier = o; g_fire_frame = psp_game_frames;
         fire_tgt_hide(o); return;
     }
-    if (psp_settings()->veh_assist) return;
+    if (veh_assist()) return;
     psp_write32(o + 0x108, 999);
 }
 static void set_target_hook(uint32_t addr) {
     (void)addr;
     if (TGTDBG && psp_cpu.r[4] == g_player_soldier && psp_cpu.r[5] != 999) { static uint32_t last; if (psp_cpu.r[5] != last) { last = psp_cpu.r[5]; fprintf(stderr, "soft lock: target %08X\n", last); } }
     const uint32_t u = psp_cpu.r[4];
-    if ((psp_read32(u) == 0x00425210u ? psp_settings()->aim_assist : psp_settings()->veh_assist) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
+    if ((psp_read32(u) == 0x00425210u ? aim_assist() : veh_assist()) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
     psp_cpu.r[5] = 999;
 }
 /* 0x275C98 keeps its pick at sp+564, hands it to SetTarget at 0x275FA0 and
@@ -2078,7 +2090,7 @@ static void set_target_hook(uint32_t addr) {
 static void soft_lock_pick_hook(uint32_t addr) {
     (void)addr;
     const uint32_t u = psp_cpu.r[17];
-    if ((psp_read32(u) == 0x00425210u ? psp_settings()->aim_assist : psp_settings()->veh_assist) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
+    if ((psp_read32(u) == 0x00425210u ? aim_assist() : veh_assist()) || !player_unit(u)) return;   /* soldier: aim assist; vehicles: vehicle aim assist */
     psp_write32(psp_cpu.r[29] + 564, 999);
 }
 static float g_keep_pitch; static long g_keep_frame = -1;   /* keep_pitch_hook */
@@ -2138,7 +2150,7 @@ static void mouse_look_hook(uint32_t addr) {
     /* Aim assist off: a1 is the weapon whose assist tuning the step reads
      * (all zero on sniper rifles); 0 takes the step's own early return.
      * Before the piloting return: hover tanks count as piloting too. */
-    if (st->aim_assist != 1) psp_cpu.r[5] = 0;
+    if (aim_assist() != 1) psp_cpu.r[5] = 0;
     aimlog_frame(psp_cpu.r[4]);
     if (psp_game_frames - g_fly_frame <= 2) return;   /* piloting: the mouse steers the ship */
     const float sens = 0.0025f * (float)st->sens_pct / 100.0f, inv = st->invert ? -1.0f : 1.0f;
@@ -2981,9 +2993,6 @@ int main(int argc, char **argv) {
     if (psp_render_select(rname ? rname : "gl") != 0) fprintf(stderr, "unknown renderer %s\n", rname);
     printf("renderer: %s\n", psp_render_current()->name);
 
-#ifndef SWBES_VERSION
-#define SWBES_VERSION "dev"
-#endif
     printf("swbes %s\n", SWBES_VERSION);
 #ifdef PSPRECOMP_DEV
     printf("psprecomp dev harness build\n");   /* scripts\package.ps1 refuses an exe with this */

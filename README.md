@@ -54,12 +54,15 @@ Not in a release yet: build from source to try it. Multiplayer > Ad Hoc works be
 [lan]
 name=Player
 password=
+peers=
 port=27660
 ```
 
-`name` is your player name. Everyone in a game needs the same `password`; left empty, the game is open to the LAN. `port` is the first of 8 UDP ports used.
+`name` is your player name. Everyone in a game needs the same `password`; left empty, the game is open to the LAN. Everyone also needs the same build and the same mods that replace game files. `peers` lists other PCs by address or name, for networks that don't pass broadcasts, such as Tailscale. `port` is the first of 8 UDP ports used. These are also on the PC menu's Multiplayer tab.
 
-Traffic is encrypted and only accepted from local network addresses (including Tailscale). Allow `swbes.exe` on private networks when Windows Firewall asks.
+In a game, only the host can use cheats, and the host's aim assist settings apply to everyone.
+
+Traffic is encrypted and only accepted from local network addresses (including Tailscale) and from `peers`. Allow `swbes.exe` on private networks when Windows Firewall asks.
 
 ## Movies
 Video playback uses `ffmpeg.exe`, copied next to `swbes.exe` at build time. `scripts/build_ffmpeg.sh` (MSYS2 MinGW64) builds a minimal LGPL, H.264-only ffmpeg into `third_party/ffmpeg-min`, which the build prefers; otherwise any `ffmpeg` on PATH (or `-DSWBES_FFMPEG=...`) is used. Without one, movies are skipped.

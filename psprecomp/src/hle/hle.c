@@ -129,7 +129,7 @@ static uint64_t g_unimpl_total;
 static uint64_t g_unimpl_logged;
 
 /* Set while the game is in an ad hoc session (connect / create / join seen,
- * no disconnect since): cheats are refused then. */
+ * no disconnect since): cheats for the host only (window.c). */
 volatile int psp_netplay;
 
 void psp_hle_call(uint32_t nid) {

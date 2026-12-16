@@ -147,7 +147,7 @@ extern unsigned psp_pad_map[12];
 /* Cheats a game layer offers on the PC menu's Cheats tab: one button each;
  * a press calls run(cmd) on the window thread (queue it for the game). */
 typedef struct { const char *label, *cmd; } psp_cheat_t;
-extern volatile int psp_netplay;   /* in an ad hoc session: the Cheats tab is hidden, cheats refused */
+extern volatile int psp_netplay;   /* in an ad hoc session: cheats for the host only (psp_lan_is_host) */
 void psp_cheats_set(const psp_cheat_t *c, int n, void (*run)(const char *cmd));
 /* Errors for the player: a panel at the top of the window (hidden while the
  * PC menu is open), lines grouped under their source as a heading, each shown
