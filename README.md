@@ -48,7 +48,7 @@ The exe isn't signed, so Windows may warn on first run: click **More info > Run 
 3. Run `build\swbes.exe`; it finds `game_data\` beside it or one folder up. To publish a release or hotfix, see `RELEASING.md`.
 
 ## LAN multiplayer
-Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
+Not in a release yet: build from source to try it. Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
 
 ```ini
 [lan]
