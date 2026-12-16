@@ -292,11 +292,19 @@ static void multiplayer(void) {
     row("Other PCs", "Addresses or names of PCs to reach directly, for VPNs such as Tailscale. Separate with spaces.");
     ImGui::InputText("##peers", peers, sizeof peers);
     if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_peers(peers);
+    psp_lan_menu();   /* online while this tab shows, so the state below is real */
     int n = 0, port = 0; const int st = psp_lan_status(&n, &port);
-    row("Status", "Allow swbes.exe on private networks if Windows Firewall asks.");
+    const int fw = st > 0 ? psp_lan_firewall() : -1;
+    row("Status");
     static const ImVec4 amber(0.95f, 0.70f, 0.15f, 1.0f);
-    if (st >= 2 && st <= 4) {
-        ImGui::TextColored(amber, "%s", st == 2 ? "Another password is in use nearby" : st == 3 ? "Another version or other mods in use nearby" : "No network found, this PC only");
+    if (fw == 0) {   /* other PCs cannot reach this one: the first thing to fix */
+        ImGui::TextColored(amber, "Blocked by Windows Firewall");
+        ImGui::SetItemTooltip("Other PCs cannot reach this one.");
+        ImGui::SameLine(); if (ImGui::SmallButton("Allow")) psp_lan_firewall_fix();
+        ImGui::SetItemTooltip("Let swbes.exe through on any network. Windows asks for administrator rights.");
+    } else if (st >= 2 && st <= 5) {
+        ImGui::TextColored(amber, "%s", st == 2 ? "Another password is in use nearby" : st == 3 ? "Another version or other mods in use nearby"
+                                      : st == 4 ? "No network found, this PC only" : "No answer from other PCs");
         ImGui::SetItemTooltip("UDP port %d", port);
     } else if (st > 0) {
         if (n) ImGui::Text("Online, %d other player%s", n, n == 1 ? "" : "s"); else ImGui::TextUnformatted("Online, no other players yet");
@@ -304,6 +312,25 @@ static void multiplayer(void) {
     } else if (st < 0) ImGui::TextColored(amber, "Could not go online");
     else ImGui::TextDisabled("Offline");
     tip_end();
+    char addr[32]; const int pub = st > 0 ? psp_lan_address(addr, sizeof addr) : 0;
+    if (st > 0 && addr[0]) {
+        static bool reveal;
+        row("Your address", pub ? "Your public address: other players put it in Other PCs. Only give it to people you play with."
+                                : "Other players put it in Other PCs.");
+        ImGui::AlignTextToFramePadding();
+        if (pub && !reveal) ImGui::TextUnformatted("***.***.***.***"); else ImGui::TextUnformatted(addr);
+        ImGui::SameLine(); if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(addr);
+        if (pub) { ImGui::SameLine(); ImGui::Checkbox("Show##addr", &reveal); }
+        tip_end();
+    }
+    const int rt = st > 0 ? psp_lan_router() : PSP_LAN_ROUTER_OFF;
+    if (rt != PSP_LAN_ROUTER_OFF) {
+        row("Router", "In a game with a password, the router is asked to let other players in from the internet (UPnP).");
+        if (rt == PSP_LAN_ROUTER_OPEN) ImGui::Text("Port %d open", port);
+        else if (rt == PSP_LAN_ROUTER_ASKING) ImGui::TextDisabled("Asking...");
+        else ImGui::TextColored(amber, "%s", rt == PSP_LAN_ROUTER_TAKEN ? "Port in use by another PC" : rt == PSP_LAN_ROUTER_NO_PUBLIC ? "No public address (shared connection)" : "No answer (UPnP off?)");
+        tip_end();
+    }
     ImGui::EndTable();
     ImGui::Spacing();
     ImGui::TextDisabled("In game: Multiplayer > Ad Hoc.");

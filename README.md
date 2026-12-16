@@ -62,9 +62,9 @@ port=27660
 
 In a game, only the host can use cheats, and the host's aim assist settings apply to everyone.
 
-Traffic is encrypted and only accepted from local network addresses (including Tailscale) and from `peers`. Allow `swbes.exe` on private networks when Windows Firewall asks.
+Traffic is encrypted and only accepted from local network addresses (including Tailscale) and from `peers`. The Multiplayer tab says when Windows Firewall blocks the game (common when Windows marks the network as Public); its Allow button fixes that. It also shows your address, to give the others for their `peers`.
 
-Over the internet without a VPN: everyone sets the same `password`, the host forwards UDP port 27660 on their router, and the others put the host's public address in `peers`. With a password set, the host also accepts players from outside its network who know it.
+Over the internet without a VPN: everyone sets the same `password`, the host's router forwards UDP port 27660 (asked for automatically by UPnP; otherwise set it up by hand), and the others put the host's public address in `peers`, as shown on the host's Multiplayer tab. With a password set, the host also accepts players from outside its network who know it.
 
 ## Movies
 Video playback uses `ffmpeg.exe`, copied next to `swbes.exe` at build time. `scripts/build_ffmpeg.sh` (MSYS2 MinGW64) builds a minimal LGPL, H.264-only ffmpeg into `third_party/ffmpeg-min`, which the build prefers; otherwise any `ffmpeg` on PATH (or `-DSWBES_FFMPEG=...`) is used. Without one, movies are skipped.

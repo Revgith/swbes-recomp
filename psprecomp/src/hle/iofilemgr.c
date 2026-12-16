@@ -135,11 +135,27 @@ static int pfx(const char *s, const char *p, size_t n) {
     return 0;
 }
 
+/* A Windows device name (CON, NUL, COM1, ...: also with an extension or trailing spaces),
+ * which opens the device, not a file, wherever it is in a path. */
+static int ieq(const char *s, const char *up, size_t n) {   /* s matches upper-case `up`, any case */
+    for (size_t i = 0; i < n; i++) if ((s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]) != up[i]) return 0;
+    return 1;
+}
+static int dev_name(const char *s, const char *e) {
+    static const char *const dev[] = { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+    const char *x = s; while (x < e && *x != '.') x++;
+    while (x > s && x[-1] == ' ') x--;
+    const size_t n = (size_t)(x - s);
+    for (size_t i = 0; i < sizeof dev / sizeof *dev; i++) if (n == strlen(dev[i]) && ieq(s, dev[i], n)) return 1;
+    return n == 4 && (ieq(s, "COM", 3) || ieq(s, "LPT", 3)) && s[3] >= '0' && s[3] <= '9';
+}
+
 int psp_path_ok(const char *rel, int name_only) {
     for (const char *s = rel; ; ) {
         const char *e = s; int dots = 1;
         while (*e && *e != '/' && *e != '\\') { if (*e == ':') return 0; if (*e != '.' && *e != ' ') dots = 0; e++; }
         if (e > s && dots && !(e - s == 1 && *s == '.')) return 0;   /* "." alone is harmless */
+        if (dev_name(s, e)) return 0;
         if (!*e) return 1;
         if (name_only) return 0;
         s = e + 1;
@@ -175,8 +191,11 @@ static void hle_Open(void) {
     char guest[512], host[1024];
     psp_str(psp_arg(0), guest, sizeof guest);
     uint32_t flags = psp_arg(1);
-    if (!map_path(guest, host, sizeof host) && (flags & (PSP_O_WRONLY | PSP_O_TRUNC | PSP_O_APPEND | PSP_O_CREAT))) {
-        fprintf(stderr, "io: refused write to \"%.80s\"\n", guest); psp_ret(0x80010002u); return; }   /* ENOENT */
+    if (!map_path(guest, host, sizeof host) && flags & PSP_O_WRONLY) {   /* read and write: read only */
+        if (flags & (PSP_O_TRUNC | PSP_O_APPEND | PSP_O_CREAT) || (flags & PSP_O_RDWR) == PSP_O_WRONLY) {
+            fprintf(stderr, "io: refused write to \"%.80s\"\n", guest); psp_ret(0x80010002u); return; }   /* ENOENT */
+        flags &= ~(uint32_t)PSP_O_WRONLY;
+    }
 
     const char *mode = "rb";
     if (flags & PSP_O_TRUNC)                  mode = (flags & PSP_O_RDWR) == PSP_O_RDWR ? "w+b" : "wb";
@@ -287,6 +306,7 @@ static void hle_Read(void) {
 static void hle_Write(void) {
     io_file *h = fd_arg();
     uint32_t src = psp_arg(1), size = psp_arg(2);
+    if (size > PSP_RAM_SIZE) { psp_ret(0x80010016u); return; }   /* more than the PSP holds (EINVAL) */
 
     /* fd 1 and 2 are stdout/stderr: a game writing there is talking to us. */
     int32_t fd = (int32_t)psp_arg(0);

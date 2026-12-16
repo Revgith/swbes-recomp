@@ -19,7 +19,7 @@
  *           earlier session is accepted: that session's key is gone.
  *
  * HELLOs never reach the game, and DATA is replay-checked per session. Datagrams count only
- * from private, link-local, loopback, carrier-grade NAT (Tailscale) and on-link addresses
+ * from private, link-local, loopback and on-link addresses (Tailscale's 100.64/10 included)
  * and from [lan] peers. Guest memory is reached only through psp_read / psp_write, which
  * bounds every access to the PSP's own address space.
  *
@@ -53,6 +53,7 @@
 #include "psprecomp/mods.h"
 #include "psprecomp/lan.h"
 #include "psprecomp/window.h"
+#include "lan_sys.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -93,6 +94,8 @@ static char g_name[17], g_pass[64], g_peers[256];   /* [lan] name / password / p
 static char g_group[8];
 static char g_product[10];     /* the game's ad hoc id (sceNetAdhocctlInit) */
 static char g_compat[64];      /* the host program's build (psp_lan_set_compat) */
+static char g_def_product[10], g_def_group[8];   /* psp_lan_set_game: for a link the PC menu opens */
+static int g_menu_link; static unsigned long long g_menu_at;   /* the PC menu opened the link; last asked */
 static int (*g_host_check)(void);
 static struct { int aim, veh; unsigned long long at; } g_rules;   /* the host's, as last heard */
 
@@ -127,6 +130,7 @@ static BCRYPT_KEY_HANDLE g_key, g_ecdh;   /* group key (HELLOs); this session's 
 static uint32_t g_bcast[16]; static int g_nbcast;                       /* network order */
 static struct { uint32_t net, mask; } g_link[16]; static int g_nlink;   /* our own subnets */
 static struct sockaddr_in g_direct[DIRECT]; static int g_ndirect;       /* [lan] peers, resolved */
+static ULONGLONG g_direct_at;                                           /* when they were set */
 typedef struct { int used; uint8_t sid[4], mac[6], pub[PUB]; struct sockaddr_in at; uint64_t hi, win; ULONGLONG seen; BCRYPT_KEY_HANDLE key; } peer_t;
 static peer_t g_peer[PEERS];
 static unsigned g_bad;
@@ -136,10 +140,20 @@ static void lock(void) { AcquireSRWLockExclusive(&g_lock); }
 static void unlock(void) { ReleaseSRWLockExclusive(&g_lock); }
 static void random_mac(void) { BCryptGenRandom(NULL, g_mac, 6, BCRYPT_USE_SYSTEM_PREFERRED_RNG); g_mac[0] = (uint8_t)((g_mac[0] & 0xFC) | 0x02); }   /* unicast, locally administered */
 
-/* 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, 100.64/10 (CGNAT: Tailscale) */
+/* 10/8, 172.16/12, 192.168/16, 169.254/16, 127/8. Not 100.64/10: ISPs with carrier-grade NAT
+ * use it for their customers too (Tailscale, which also does, is on-link: interfaces()). */
 static int private_ip(uint32_t be) {
     const uint32_t a = ntohl(be);
-    return (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE || (a >> 24) == 127 || (a >> 22) == (100u << 2 | 1);
+    return (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE || (a >> 24) == 127;
+}
+/* On this PC's own subnets (Tailscale's whole 100.64/10 among them), a [lan] peer or this PC.
+ * Only these get notices for what does not authenticate: a router passes a forwarded port's
+ * packets on with any source, a forged private one too. */
+static int near_ip(uint32_t be) {
+    if ((ntohl(be) >> 24) == 127) return 1;
+    for (int i = 0; i < g_nlink; i++) if ((ntohl(be) & g_link[i].mask) == g_link[i].net) return 1;
+    for (int i = 0; i < g_ndirect; i++) if (g_direct[i].sin_addr.s_addr == be) return 1;
+    return 0;
 }
 static int allowed(const struct sockaddr_in *f) {
     const uint32_t a = f->sin_addr.s_addr;
@@ -167,6 +181,9 @@ static void interfaces(void) {
                 if (g_nlink < 16) { g_link[g_nlink].net = ip & mask; g_link[g_nlink].mask = mask; g_nlink++; }
                 if (pl <= 30 && g_nbcast < 16) g_bcast[g_nbcast++] = htonl(ip | ~mask);   /* /31 and /32 (VPNs) have none */
             }
+            /* Tailscale gives its peers addresses all over 100.64/10, each a /32 */
+            if (g_nlink < 16 && ((a->Description && wcsstr(a->Description, L"Tailscale")) || (a->FriendlyName && wcsstr(a->FriendlyName, L"Tailscale")))) {
+                g_link[g_nlink].net = 100u << 24 | 64u << 16; g_link[g_nlink].mask = 0xFFC00000u; g_nlink++; }
         }
     free(aa);
 }
@@ -318,19 +335,21 @@ static void control(const uint8_t *d, int n) {
 }
 
 static void net_close(void) {
-    if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; fprintf(stderr, "net: closed\n"); }
-    forget_peers(); g_rules.at = 0;
+    if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; fprintf(stderr, "net: closed\n"); lan_sys_link(0, 0, 0); }
+    forget_peers(); g_rules.at = 0; g_menu_link = 0;
 }
 
-static int net_open(void) {
-    if (g_sock != INVALID_SOCKET) return 1;
+static int net_open(int quiet) {   /* quiet: the PC menu shows the failure itself, no popup */
+    if (g_sock != INVALID_SOCKET) {   /* opened by the PC menu: the game's own id now, and the router's port */
+        make_fp(); if (!quiet) lan_sys_link(g_myport, g_base, g_pass[0] != 0); return 1; }
     const int wsa = wsa_up();
     make_fp();
-    if (!wsa || !make_key() || !new_session()) { fprintf(stderr, "net: crypto/socket setup failed\n"); psp_error("Multiplayer", "Could not start the network.", 8); return 0; }
+    if (!wsa || !make_key() || !new_session()) { fprintf(stderr, "net: crypto/socket setup failed\n"); if (!quiet) psp_error("Multiplayer", "Could not start the network.", 8); return 0; }
     g_base = (int)GetPrivateProfileIntA("lan", "port", 27660, psp_ini_path());
     if (g_base < 1024 || g_base > 65535 - PORTS) g_base = 27660;
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return 0;
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);   /* the movie player (movie.c) inherits handles: not the port */
     BOOL on = TRUE, off = FALSE; u_long nb = 1; int rb = 1 << 20; DWORD br = 0;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);   /* nobody else may bind over it */
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
@@ -345,12 +364,13 @@ static int net_open(void) {
     if (!g_myport) {
         char m[96]; closesocket(s);
         snprintf(m, sizeof m, "UDP ports %d-%d are all in use.", g_base, g_base + PORTS - 1);
-        fprintf(stderr, "net: %s\n", m); psp_error("Multiplayer", m, 8); return 0; }
+        fprintf(stderr, "net: %s\n", m); if (!quiet) psp_error("Multiplayer", m, 8); return 0; }
     g_sock = s; g_bad = 0; g_other[0] = g_other[1] = 0;
     interfaces();
     fprintf(stderr, "net: listening on UDP %d, %d network(s), %d direct address(es), id %02x%02x%02x%02x\n",
             g_myport, g_nbcast, g_ndirect, g_fp[0], g_fp[1], g_fp[2], g_fp[3]);
     hello(NULL);
+    lan_sys_link(g_myport, g_base, !quiet && g_pass[0]);   /* the router forwards the port for a game only, not for the PC menu */
     return 1;
 }
 
@@ -433,13 +453,13 @@ static void net_poll(void) {
         /* Outside the local networks and [lan] peers (the internet: a host with a forwarded
          * port), only a game with a password, and only what proves it: nothing unauthenticated
          * from there gets an answer or a notice. */
-        const int local = allowed(&from);
+        const int local = allowed(&from), close_by = near_ip(from.sin_addr.s_addr);   /* close_by: notices and answers for what does not authenticate */
         if (!local && !g_pass[0]) continue;
-        if (n == 8 && !memcmp(w, "PRAN", 4)) { if (local) mismatch(memcmp(w + 4, g_fp, 4) != 0, NULL); continue; }
+        if (n == 8 && !memcmp(w, "PRAN", 4)) { if (close_by) mismatch(memcmp(w + 4, g_fp, 4) != 0, NULL); continue; }
         if (n < HDR + TAG || n > WIRE_MAX || !memcmp(w + 8, g_sid, 4)) continue;
         const int hel = !memcmp(w, "PRA2", 4);
         if (!hel && memcmp(w, "PRP2", 4)) continue;
-        if (memcmp(w + 4, g_fp, 4)) { if (hel && local) mismatch(1, &from); continue; }
+        if (memcmp(w + 4, g_fp, 4)) { if (hel && close_by) mismatch(1, &from); continue; }
         uint64_t c = 0; for (int i = 0; i < 8; i++) c = c << 8 | w[12 + i];
         peer_t *p = find_peer(w + 8);
         if (p && replayed(p, c)) continue;
@@ -448,7 +468,7 @@ static void net_poll(void) {
             if (unseal(g_key, w, n, pt) < 0) {
                 if (g_bad++ < 1 || (g_bad & (g_bad - 1)) == 0)   /* 1, 2, 4, 8, ...: say so without flooding the log */
                     fprintf(stderr, "net: %u HELLO(s) failed to authenticate (another password?)\n", g_bad);
-                if (local) mismatch(0, &from);
+                if (close_by) mismatch(0, &from);
                 continue; }
             if (memcmp(pt, g_group, 8) || !memcmp(pt + 8, g_mac, 6)) continue;
             if (p) { if (!memcmp(p->mac, pt + 8, 6) && !memcmp(p->pub, pt + 14, PUB)) heard(p, c, &from); continue; }   /* a session keeps its MAC and key */
@@ -462,18 +482,18 @@ static void net_poll(void) {
         }
         if (!p) {   /* DATA from a session we do not know (we went offline and back): say who we are now */
             const ULONGLONG now = GetTickCount64();
-            if (local && now - unknown_at > 1000) { unknown_at = now; hello(&from); }
+            if (close_by && now - unknown_at > 1000) { unknown_at = now; hello(&from); }
             continue; }
         const int m = unseal(p->key, w, n, pt);
         if (m < INNER || memcmp(pt, p->mac, 6) || (!mac_bcast(pt + 6) && memcmp(pt + 6, g_mac, 6))) continue;
         heard(p, c, &from);
         const uint16_t sp = (uint16_t)(pt[12] << 8 | pt[13]), dp = (uint16_t)(pt[14] << 8 | pt[15]);
         if (!sp && !dp) control(pt + INNER, m - INNER);
-        else deliver(pt, sp, dp, pt + INNER, m - INNER);
+        else if (g_state) deliver(pt, sp, dp, pt + INNER, m - INNER);   /* the game's, once it has connected (not to sockets left from before) */
     }
 }
 #else
-static int net_open(void) { return 0; }
+static int net_open(int quiet) { (void)quiet; return 0; }
 static void net_close(void) {}
 static int net_send(const uint8_t *d, uint16_t a, uint16_t b, const uint8_t *x, int n) { (void)d; (void)a; (void)b; (void)x; (void)n; return 0; }
 static void net_poll(void) {}
@@ -531,7 +551,7 @@ void psp_lan_set_password(const char *s) {
     lock();
     snprintf(g_pass, sizeof g_pass, "%s", s);
 #ifdef _WIN32
-    if (g_sock != INVALID_SOCKET) { make_key(); new_session(); g_other[0] = g_other[1] = 0; hello(NULL); }   /* live: switch now */
+    if (g_sock != INVALID_SOCKET) { make_key(); new_session(); g_other[0] = g_other[1] = 0; hello(NULL); lan_sys_link(g_myport, g_base, g_state && g_pass[0]); }   /* live: switch now */
 #endif
     unlock(); ini_put("password", g_pass);
 }
@@ -542,10 +562,44 @@ void psp_lan_set_peers(const char *s) {
     snprintf(g_peers, sizeof g_peers, "%s", s); ini_put("peers", g_peers);
 #ifdef _WIN32
     struct sockaddr_in d[DIRECT]; const int nd = resolve_peers(g_peers, d);   /* (DNS: outside the lock) */
-    lock(); memcpy(g_direct, d, sizeof d); g_ndirect = nd; if (g_sock != INVALID_SOCKET) hello(NULL); unlock();
+    lock(); memcpy(g_direct, d, sizeof d); g_ndirect = nd; g_direct_at = GetTickCount64(); if (g_sock != INVALID_SOCKET) hello(NULL); unlock();
 #endif
 }
 void psp_lan_set_compat(const char *build) { snprintf(g_compat, sizeof g_compat, "%s", build ? build : ""); }
+void psp_lan_set_game(const char *product, const char *group) {
+    snprintf(g_def_product, sizeof g_def_product, "%s", product ? product : "");
+    memset(g_def_group, 0, sizeof g_def_group); if (group) memcpy(g_def_group, group, strnlen(group, 8));
+}
+/* The PC menu's link: opened as the game would (its id from psp_lan_set_game) and polled
+ * here, since the game does not until it connects; then it is the game's. */
+void psp_lan_menu(void) {
+#ifdef _WIN32
+    if (!g_def_product[0]) return;
+    lan_load();
+    static ULONGLONG tried;   /* a link that would not open is tried again every 5 s, not every frame */
+    lock(); const int need = g_sock == INVALID_SOCKET && !g_state && GetTickCount64() - tried >= 5000; unlock();
+    if (need) tried = GetTickCount64();
+    struct sockaddr_in d[DIRECT]; const int nd = need ? resolve_peers(g_peers, d) : 0;   /* (DNS: outside the lock) */
+    lock();
+    g_menu_at = GetTickCount64();
+    if (need && g_sock == INVALID_SOCKET && !g_state) {
+        memcpy(g_direct, d, sizeof d); g_ndirect = nd; g_direct_at = GetTickCount64();
+        if (!g_product[0]) memcpy(g_product, g_def_product, sizeof g_product);
+        if (!g_group[0]) memcpy(g_group, g_def_group, sizeof g_group);
+        g_failed = !net_open(1);
+        if (!g_failed) { g_menu_link = 1; fprintf(stderr, "net: opened for the PC menu\n"); }
+    }
+    if (g_menu_link && g_sock != INVALID_SOCKET) net_poll();
+    unlock();
+#endif
+}
+void psp_lan_idle(void) {
+#ifdef _WIN32
+    lock();
+    if (g_menu_link && !g_state && GetTickCount64() - g_menu_at > 3000) net_close();   /* the menu is gone */
+    unlock();
+#endif
+}
 void psp_lan_set_host_check(int (*is_host)(void)) { g_host_check = is_host; }
 int psp_lan_ruled(void) {
 #ifdef _WIN32
@@ -568,6 +622,7 @@ int psp_lan_status(int *players, int *port) {
         if (!n && g_other[1] && now - g_other[1] < 10000) st = 3;
         else if (!n && g_other[0] && now - g_other[0] < 10000) st = 2;
         else if (!n && !g_nbcast && !g_ndirect) st = 4;
+        else if (!n && g_ndirect && now - g_direct_at > 10000) st = 5;   /* other PCs listed, none answers */
     } else if (g_failed) st = -1;
 #endif
     unlock();
@@ -609,13 +664,13 @@ static void hle_AdhocctlConnect(void) {
 #endif
     lock();
 #ifdef _WIN32
-    memcpy(g_direct, d, sizeof d); g_ndirect = nd;
+    memcpy(g_direct, d, sizeof d); g_ndirect = nd; g_direct_at = GetTickCount64();
 #endif
     guest_read(psp_arg(0), g_group, 8);
     for (int i = 0; i < 8; i++) if (!g_group[i]) { memset(g_group + i, 0, (size_t)(8 - i)); break; }
-    const int ok = net_open();
+    const int ok = net_open(0);
     g_failed = !ok;
-    if (ok) g_state = 1;
+    if (ok) { g_state = 1; g_menu_link = 0; }   /* a link the PC menu opened is the game's now */
     unlock();
     fprintf(stderr, "net: connect \"%.8s\" (%s): %s\n", g_group, g_product, ok ? "ok" : "failed");
     psp_ret(ok ? 0 : E_ADHOCCTL_WLAN_SWITCH_OFF);

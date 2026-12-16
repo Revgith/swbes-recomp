@@ -321,6 +321,7 @@ static void binds_menu(void) {
     psp_binds_set(m, (int)(sizeof L / sizeof L[0]));
     psp_cheats_set(k_cheats, (int)(sizeof k_cheats / sizeof *k_cheats), cheat_run);
     psp_lan_set_compat("swbes " SWBES_VERSION);
+    psp_lan_set_game("ULES01214", "PSPGame");   /* as the game gives them to sceNetAdhocctl */
     psp_lan_set_host_check(is_server);
 }
 /* Controller: each action also has a pad button (Xbox names; a PlayStation
@@ -3260,6 +3261,7 @@ int main(int argc, char **argv) {
         }
         psp_threadman_yield();
     }
+    psp_lan_shutdown();   /* the router's port forward, if any, is given back first */
     /* The game's threads are still running; leave without unwinding them. */
     fflush(stdout);
     _Exit(0);
