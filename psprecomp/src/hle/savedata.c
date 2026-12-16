@@ -55,6 +55,7 @@ static void save_dir(uint32_t p, const char *save, char *out, size_t n) {
     char game[16], b[256];
     rd_str(p + 0x3C, game, sizeof game);
     base_dir(b, sizeof b);
+    if (!psp_path_ok(game, 1) || !psp_path_ok(save, 1)) { snprintf(out, n, "%s/|refused|", b); return; }   /* (hle.h) every call on it fails */
     snprintf(out, n, "%s/%s%s", b, game, save);
 }
 
@@ -95,6 +96,7 @@ static uint32_t do_load(uint32_t p, int mode) {
     if (!pick_save(p, mode, save, sizeof save, 1)) return ERR_LOAD_NO_DATA;
     save_dir(p, save, dir, sizeof dir);
     rd_str(p + 0x64, file, sizeof file);
+    if (!psp_path_ok(file, 1)) file[0] = 0;   /* a folder alone does not open as a file */
     snprintf(path, sizeof path, "%s/%s", dir, file);
     FILE *f = fopen(path, "rb");
     if (!f) return ERR_LOAD_NO_DATA;
@@ -116,10 +118,12 @@ static uint32_t do_save(uint32_t p, int mode) {
     save_dir(p, save, dir, sizeof dir);
     mkdirs(dir);
     rd_str(p + 0x64, file, sizeof file);
+    if (!psp_path_ok(file, 1)) file[0] = 0;   /* a folder alone does not open as a file */
     snprintf(path, sizeof path, "%s/%s", dir, file);
+    uint32_t buf = psp_read32(p + 0x74), sz = psp_read32(p + 0x7C);
+    if (sz > PSP_RAM_SIZE) return ERR_SAVE_NO_MS;   /* more than the PSP holds: not a save */
     FILE *f = fopen(path, "wb");
     if (!f) return ERR_SAVE_NO_MS;
-    uint32_t buf = psp_read32(p + 0x74), sz = psp_read32(p + 0x7C);
     for (uint32_t i = 0; i < sz; i++) fputc(psp_read8(buf + i), f);
     fclose(f);
     return 0;
@@ -144,7 +148,7 @@ static uint32_t do_sizes(uint32_t p) {
         rd_str(msData, game, sizeof game);
         rd_str(msData + 16, save, sizeof save);
         snprintf(d, sizeof d, "ms/PSP/SAVEDATA/%s%s", game, save);
-        if (!exists(d)) return ERR_RW_NO_DATA;
+        if (!psp_path_ok(game, 1) || !psp_path_ok(save, 1) || !exists(d)) return ERR_RW_NO_DATA;
         psp_write32(msData + 36, 1); psp_write32(msData + 40, 32);
     }
     return 0;

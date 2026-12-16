@@ -1937,6 +1937,8 @@ static void movie_hook(uint32_t addr) {
     for (; i < 255; i++) { const char c = (char)psp_read8(psp_cpu.r[5] + i); if (!c) break; g[i] = c == 92 ? '/' : c; }   /* backslash */ g[i] = 0;
     if (strchr(g, ':')) { const char *p = strchr(g, ':') + 1; while (*p == '/') p++; snprintf(h, sizeof h, "%s/%s", psp_io_disc(), p); }
     else snprintf(h, sizeof h, "%s/PSP_GAME/USRDIR/%s", psp_io_disc(), g);
+    { const char *rel = strchr(g, ':') ? strchr(g, ':') + 1 : g; while (*rel == '/') rel++;
+      if (!psp_path_ok(rel, 0)) { fprintf(stderr, "movie: refused path \"%.80s\"\n", g); return; } }   /* the disc's own movies only */
     psp_movie_play(h);
 }
 uint32_t g_player_soldier; static long g_soldier_frame = -100; static uint32_t g_last_page;

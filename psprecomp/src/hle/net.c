@@ -408,11 +408,14 @@ static int net_send(const uint8_t *dmac, uint16_t sport, uint16_t dport, const u
     return 1;
 }
 
-/* Once a second: HELLO everywhere; the host's rules to every client. */
+/* Once a second: HELLO everywhere, and to each peer at the address it was heard from (behind
+ * a router that is the only way back to it, and it keeps that way open); the host's rules to
+ * every client. */
 static void tick(void) {
     const ULONGLONG now = GetTickCount64();
     if (now - g_hello_at < 1000) return;
     hello(NULL);
+    for (int i = 0; i < PEERS; i++) if (g_peer[i].used && now - g_peer[i].seen < 6 * LIVE) hello(&g_peer[i].at);
     if (psp_netplay && psp_lan_is_host())
         for (int i = 0; i < PEERS; i++) if (live(&g_peer[i], now)) send_rules(&g_peer[i]);
 }
@@ -427,12 +430,16 @@ static void net_poll(void) {
         struct sockaddr_in from; int fl = sizeof from;
         const int n = recvfrom(g_sock, (char *)w, sizeof w, 0, (struct sockaddr *)&from, &fl);
         if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEWOULDBLOCK) return; continue; }
-        if (!allowed(&from)) continue;
-        if (n == 8 && !memcmp(w, "PRAN", 4)) { mismatch(memcmp(w + 4, g_fp, 4) != 0, NULL); continue; }
+        /* Outside the local networks and [lan] peers (the internet: a host with a forwarded
+         * port), only a game with a password, and only what proves it: nothing unauthenticated
+         * from there gets an answer or a notice. */
+        const int local = allowed(&from);
+        if (!local && !g_pass[0]) continue;
+        if (n == 8 && !memcmp(w, "PRAN", 4)) { if (local) mismatch(memcmp(w + 4, g_fp, 4) != 0, NULL); continue; }
         if (n < HDR + TAG || n > WIRE_MAX || !memcmp(w + 8, g_sid, 4)) continue;
         const int hel = !memcmp(w, "PRA2", 4);
         if (!hel && memcmp(w, "PRP2", 4)) continue;
-        if (memcmp(w + 4, g_fp, 4)) { if (hel) mismatch(1, &from); continue; }
+        if (memcmp(w + 4, g_fp, 4)) { if (hel && local) mismatch(1, &from); continue; }
         uint64_t c = 0; for (int i = 0; i < 8; i++) c = c << 8 | w[12 + i];
         peer_t *p = find_peer(w + 8);
         if (p && replayed(p, c)) continue;
@@ -441,7 +448,8 @@ static void net_poll(void) {
             if (unseal(g_key, w, n, pt) < 0) {
                 if (g_bad++ < 1 || (g_bad & (g_bad - 1)) == 0)   /* 1, 2, 4, 8, ...: say so without flooding the log */
                     fprintf(stderr, "net: %u HELLO(s) failed to authenticate (another password?)\n", g_bad);
-                mismatch(0, &from); continue; }
+                if (local) mismatch(0, &from);
+                continue; }
             if (memcmp(pt, g_group, 8) || !memcmp(pt + 8, g_mac, 6)) continue;
             if (p) { if (!memcmp(p->mac, pt + 8, 6) && !memcmp(p->pub, pt + 14, PUB)) heard(p, c, &from); continue; }   /* a session keeps its MAC and key */
             if (!(p = new_peer(w + 8, pt + 8, pt + 14, &from))) continue;
@@ -454,7 +462,7 @@ static void net_poll(void) {
         }
         if (!p) {   /* DATA from a session we do not know (we went offline and back): say who we are now */
             const ULONGLONG now = GetTickCount64();
-            if (now - unknown_at > 1000) { unknown_at = now; hello(&from); }
+            if (local && now - unknown_at > 1000) { unknown_at = now; hello(&from); }
             continue; }
         const int m = unseal(p->key, w, n, pt);
         if (m < INNER || memcmp(pt, p->mac, 6) || (!mac_bcast(pt + 6) && memcmp(pt + 6, g_mac, 6))) continue;

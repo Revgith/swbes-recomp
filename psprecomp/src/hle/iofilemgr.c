@@ -135,7 +135,20 @@ static int pfx(const char *s, const char *p, size_t n) {
     return 0;
 }
 
-static void map_path(const char *guest, char *out, size_t cap) {
+int psp_path_ok(const char *rel, int name_only) {
+    for (const char *s = rel; ; ) {
+        const char *e = s; int dots = 1;
+        while (*e && *e != '/' && *e != '\\') { if (*e == ':') return 0; if (*e != '.' && *e != ' ') dots = 0; e++; }
+        if (e > s && dots && !(e - s == 1 && *s == '.')) return 0;   /* "." alone is harmless */
+        if (!*e) return 1;
+        if (name_only) return 0;
+        s = e + 1;
+    }
+}
+
+/* Returns 1 for the memory stick: the only device that may be written, as on a PSP (the
+ * disc folder also holds settings.ini). */
+static int map_path(const char *guest, char *out, size_t cap) {
     const char *p = guest;
     const char *sub = "disc";
 
@@ -146,20 +159,24 @@ static void map_path(const char *guest, char *out, size_t cap) {
     else if (!pfx(p, "host0:", 6)) { p += 6; sub = "host"; }
 
     while (*p == '/' || *p == '\\') p++;
+    if (!psp_path_ok(p, 0)) {   /* "|" can not be in a Windows name (nor is it a wildcard): every call on this fails */
+        fprintf(stderr, "io: refused path \"%.80s\"\n", guest); snprintf(out, cap, "%s/|refused|", g_root); return 0; }
     /* An enabled mod's copy of a disc file wins (mods.h). */
     if (!strcmp(sub, "disc") && *p && psp_mods_file(p, out, cap)) {
         if (getenv("PSPRECOMP_TRACE_IO")) fprintf(stderr, "io: mod file %s\n", out);
-        return;
+        return 0;
     }
     if (!strcmp(sub, "disc") && g_disc[0]) snprintf(out, cap, "%s/%s", g_disc, p);
     else snprintf(out, cap, "%s/%s/%s", g_root, sub, p);
+    return !strcmp(sub, "ms");
 }
 
 static void hle_Open(void) {
     char guest[512], host[1024];
     psp_str(psp_arg(0), guest, sizeof guest);
     uint32_t flags = psp_arg(1);
-    map_path(guest, host, sizeof host);
+    if (!map_path(guest, host, sizeof host) && (flags & (PSP_O_WRONLY | PSP_O_TRUNC | PSP_O_APPEND | PSP_O_CREAT))) {
+        fprintf(stderr, "io: refused write to \"%.80s\"\n", guest); psp_ret(0x80010002u); return; }   /* ENOENT */
 
     const char *mode = "rb";
     if (flags & PSP_O_TRUNC)                  mode = (flags & PSP_O_RDWR) == PSP_O_RDWR ? "w+b" : "wb";
@@ -313,9 +330,8 @@ static void hle_Rename(void) {
     char a[512], b[512], ha[1024], hb[1024];
     psp_str(psp_arg(0), a, sizeof a);
     psp_str(psp_arg(1), b, sizeof b);
-    map_path(a, ha, sizeof ha);
-    map_path(b, hb, sizeof hb);
-    psp_ret(rename(ha, hb) == 0 ? 0 : 0x80010002);
+    const int wa = map_path(a, ha, sizeof ha), wb = map_path(b, hb, sizeof hb);
+    psp_ret(wa && wb && rename(ha, hb) == 0 ? 0 : 0x80010002);
 }
 
 /* ---- directories --------------------------------------------------------- */

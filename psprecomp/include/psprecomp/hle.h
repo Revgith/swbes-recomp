@@ -109,6 +109,12 @@ static inline void psp_ret(uint32_t v) { psp_cpu.r[PSP_REG_V0] = v; }
  * Always terminates; returns `dst`. */
 const char *psp_str(uint32_t addr, char *dst, size_t cap);
 
+/* A path from the game that stays inside the folder it is put under: no ".." (nor
+ * another name of only dots and spaces, which Windows may read as one), no ':' (drives,
+ * streams). name_only: one name, no '/' or '\' either. The game's code must not reach
+ * other files, even with its memory corrupted (a peer's crafted packets). */
+int psp_path_ok(const char *rel, int name_only);
+
 /* ---- error codes --------------------------------------------------------- */
 /* Only the ones the implemented functions can actually return. Games branch on
  * these, so returning a plausible-looking wrong value is worse than failing. */

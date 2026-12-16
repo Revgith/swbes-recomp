@@ -154,23 +154,23 @@ void *psp_mem_ptr(uint32_t addr, uint32_t size) {
      * region test and read as unmapped. */
     if (g_module_size && a >= g_module_base && a < g_module_base + g_module_size) {
         uint32_t off = a - g_module_base;
-        if (off + size > g_module_size) return NULL;
+        if (size > g_module_size - off) return NULL;   /* (not off + size: that wraps for a huge size) */
         return g_module + off;
     }
 
     if (a >= PSP_RAM_BASE && a < PSP_RAM_BASE + PSP_RAM_SIZE) {
         uint32_t off = a - PSP_RAM_BASE;
-        if (off + size > PSP_RAM_SIZE) return NULL;   /* straddles the end */
+        if (size > PSP_RAM_SIZE - off) return NULL;   /* straddles the end */
         return psp_mem.ram + off;
     }
     if (a >= PSP_VRAM_BASE && a < PSP_VRAM_BASE + PSP_VRAM_SIZE) {
         uint32_t off = a - PSP_VRAM_BASE;
-        if (off + size > PSP_VRAM_SIZE) return NULL;
+        if (size > PSP_VRAM_SIZE - off) return NULL;
         return psp_mem.vram + off;
     }
     if (a >= PSP_SCRATCH_BASE && a < PSP_SCRATCH_BASE + PSP_SCRATCH_SIZE) {
         uint32_t off = a - PSP_SCRATCH_BASE;
-        if (off + size > PSP_SCRATCH_SIZE) return NULL;
+        if (size > PSP_SCRATCH_SIZE - off) return NULL;
         return psp_mem.scratch + off;
     }
     return NULL;
