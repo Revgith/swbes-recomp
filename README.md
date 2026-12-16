@@ -47,8 +47,8 @@ The exe isn't signed, so Windows may warn on first run: click **More info > Run 
 2. Install Visual Studio (C/C++ workload) and CMake, then run `scripts\build.ps1`. It builds the recompiler, recompiles the EBOOT into C (`build\gen`), and builds `build\swbes.exe`.
 3. Run `build\swbes.exe`; it finds `game_data\` beside it or one folder up. To publish a release or hotfix, see `RELEASING.md`.
 
-## LAN multiplayer
-Not in a release yet: build from source to try it. Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
+## LAN multiplayer (experimental)
+New in 0.2.0 and so far only tested with two copies on one PC, so expect problems. Testers are wanted: please [report](https://github.com/Revgith/swbes-recomp/issues) what works and what doesn't, with `swbes.log` from each PC. Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
 
 ```ini
 [lan]

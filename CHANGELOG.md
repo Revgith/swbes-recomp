@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+**Experimental: LAN multiplayer.** It has only been tested with two copies on one PC so far, so expect problems. Testers are wanted: please report what works and what doesn't in the GitHub issues, with `swbes.log` from each PC. Setup is in the README (LAN multiplayer).
+
+- Multiplayer > Ad Hoc plays between PCs on the same network, or over a VPN such as Tailscale (F1 > Multiplayer > Other PCs).
+- F1 > Multiplayer: name, password, other PCs, connection status, your address to share (Copy), and an Allow button when Windows Firewall blocks the game.
+- Traffic is encrypted. Players need the same password, version and mods to see each other's games.
+- Over the internet without a VPN: set a password; the host's router port is opened by UPnP where the router allows it.
+- In a network game only the host can use cheats, and the host's aim assist settings apply to everyone.
+- A key on two binds is only flagged when one mode uses both (#7).
+- The game draws its own mouse pointer in menus (#7).
+- Hardened file access: the game can only write to its own save folder.
+
 ## 0.1.10
 
 Hotfix for 0.1.9 control binds.
