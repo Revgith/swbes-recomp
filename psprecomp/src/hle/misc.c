@@ -10,6 +10,7 @@
 #include "psprecomp/hle.h"
 #include "psprecomp/audio_host.h"
 #include "psprecomp/window.h"
+#include "psprecomp/lan.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -434,10 +435,13 @@ static void hle_GetSystemParamInt(void) {
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
 static void hle_GetSystemParamString(void) {
-    static const char nick[] = "Player";
-    uint32_t buf = psp_arg(1), len = psp_arg(2);
-    for (uint32_t i = 0; buf && i < len && i < sizeof nick; i++)
-        psp_write8(buf + i, (uint8_t)nick[i]);
+    const char *nick = psp_lan_name();   /* the only string param: the nickname */
+    const uint32_t buf = psp_arg(1), len = psp_arg(2), n = (uint32_t)strlen(nick);
+    if (buf && len) {   /* cut to fit, always terminated */
+        const uint32_t k = n < len - 1 ? n : len - 1;
+        for (uint32_t i = 0; i < k; i++) psp_write8(buf + i, (uint8_t)nick[i]);
+        psp_write8(buf + k, 0);
+    }
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
 

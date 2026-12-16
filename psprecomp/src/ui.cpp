@@ -4,6 +4,7 @@
 #include "ui.h"
 extern "C" {
 #include "psprecomp/mods.h"
+#include "psprecomp/lan.h"
 }
 #include "imgui.h"
 #include "imgui_internal.h"   /* ImMin / ImMax */
@@ -266,6 +267,39 @@ static void options(psp_settings_t *s) {
     }
 }
 
+/* LAN play: the game's Multiplayer > Ad Hoc runs over the network (hle/net.c). */
+static int name_char(ImGuiInputTextCallbackData *d) { return d->EventChar < 0x20 || d->EventChar > 0x7E; }   /* printable ASCII only */
+static void multiplayer(void) {
+    static char name[17], pass[64]; static bool show;
+    if (!ImGui::IsAnyItemActive()) {   /* (re)read while nothing is being typed */
+        snprintf(name, sizeof name, "%s", psp_lan_name()); snprintf(pass, sizeof pass, "%s", psp_lan_password()); }
+    if (!ImGui::BeginTable("mp", 2, ImGuiTableFlags_SizingStretchProp)) return;
+    ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+    row("Name", "Your name in multiplayer games.");
+    ImGui::InputText("##name", name, sizeof name, ImGuiInputTextFlags_CallbackCharFilter, name_char);
+    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_name(name);
+    row("Password", "Players only see games with the same password. Empty: anyone on your network.");
+    ImGui::SetNextItemWidth(-(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Show").x + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x));
+    ImGui::InputText("##pass", pass, sizeof pass, show ? 0 : ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_password(pass);
+    ImGui::SameLine(); ImGui::Checkbox("Show", &show);
+    int n = 0, port = 0; const int st = psp_lan_status(&n, &port);
+    row("Status", "Allow swbes.exe on private networks if Windows Firewall asks.");
+    if (st == 2) {
+        ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.15f, 1.0f), "Another password is in use nearby");
+        ImGui::SetItemTooltip("UDP port %d", port);
+    } else if (st > 0) {
+        if (n) ImGui::Text("Online, %d other player%s", n, n == 1 ? "" : "s"); else ImGui::TextUnformatted("Online, no other players yet");
+        ImGui::SetItemTooltip("UDP port %d", port);
+    } else if (st < 0) ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.15f, 1.0f), "Could not go online");
+    else ImGui::TextDisabled("Offline");
+    tip_end();
+    ImGui::EndTable();
+    ImGui::Spacing();
+    ImGui::TextDisabled("In game: Multiplayer > Ad Hoc.");
+}
+
 static void mods(void) {
     const int n = psp_mods_count();
     if (!n) ImGui::TextWrapped("No mods. Put each mod in its own folder in %s", psp_mods_root());
@@ -398,8 +432,8 @@ void ui_frame(HWND h, uint32_t *px, int w, int hgt) {
                          ImGuiWindowFlags_NoSavedSettings)) {
             /* Tabs; pad LB / RB step through them. */
             static unsigned was; const unsigned b = g_padb, hit = b & ~was; was = b;
-            static const char *const TAB[] = { "Options", "Controls", "Mods", "Cheats" }; static const int PG[] = { 0, 2, 1, 3 };
-            const int NT = ui_ncheats() ? 4 : 3;
+            static const char *const TAB[] = { "Options", "Controls", "Multiplayer", "Mods", "Cheats" }; static const int PG[] = { 0, 2, 4, 1, 3 };
+            const int NT = ui_ncheats() ? 5 : 4;
             int t = 0; while (t < NT - 1 && PG[t] != g_page) t++;
             if (hit & PSP_PAD_LB) g_want = PG[(t + NT - 1) % NT];
             if (hit & PSP_PAD_RB) g_want = PG[(t + 1) % NT];
@@ -412,6 +446,7 @@ void ui_frame(HWND h, uint32_t *px, int w, int hgt) {
                         if (PG[i] == 0) options(s);
                         else if (PG[i] == 1) mods();
                         else if (PG[i] == 3) cheats();
+                        else if (PG[i] == 4) multiplayer();
                         else controls(ImMin(ImGui::GetFrameHeightWithSpacing() * 13.0f, hgt - fs * 9.0f));
                         ImGui::EndTabItem();
                     }

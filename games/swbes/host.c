@@ -19,6 +19,7 @@
 #include <psprecomp/window.h>
 #include <psprecomp/render.h>
 #include <psprecomp/dispatch.h>
+#include <psprecomp/lan.h>
 
 #include <windows.h>
 #include <io.h>
@@ -2407,6 +2408,19 @@ static uint32_t g_gp_body; static float g_gp_y;
 static void ground_post(void) {
     if (psp_read_f32(g_gp_body + 0x74) == 0.006f) psp_write_f32(g_gp_body + 0x74, g_gp_y);
 }
+/* Multiplayer name: 0x333CEC fills the local player's join record (a0) and puts the
+ * name, UTF-16 and 21 units at most, at a0 + 8. Every save's profile is "Player", so
+ * the name set in the PC menu goes there once it returns. */
+static uint32_t g_nick_dst;
+static void nick_post(void) {
+    const char *n = psp_lan_name(); uint32_t i = 0;
+    for (; n[i] && i < 20; i++) psp_write16(g_nick_dst + 2 * i, (uint8_t)n[i]);
+    psp_write16(g_nick_dst + 2 * i, 0);
+}
+static void nick_hook(uint32_t addr) {   /* 0x333CEC */
+    (void)addr; g_nick_dst = psp_cpu.r[4] + 8;
+    psp_post_fn = nick_post; psp_post_sp = psp_cpu.r[29]; psp_post_ra = psp_cpu.r[31];
+}
 static void body_move_hook(uint32_t addr) {   /* 0xE80C4 */
     (void)addr;
     const uint32_t b = psp_cpu.r[4];
@@ -2984,7 +2998,7 @@ int main(int argc, char **argv) {
 
     { void psp_trace_watch(uint32_t, void (*)(uint32_t)); psp_trace_watch(0x002738A8u, mouse_look_hook); void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x003895A0u, keep_pitch_hook); psp_trace_hook(0x00261970u, set_target_hook); psp_trace_hook(0x002D0A88u, fire_aim_hook); }   /* SetTarget of tank gunners (vtable 0x4297C8) */
     { extern int psp_direct_play; psp_direct_play = 1; binds_load(); psp_key_remap = key_remap; psp_fly_throttle = fly_throttle; binds_menu(); void psp_trace_hook(uint32_t, void (*)(uint32_t)); psp_trace_hook(0x0009ED20u, page_tick);
-    psp_trace_hook(0x0009E9E8u, page_input); psp_trace_hook(0x0001FE08u, cam_fov_hook);   psp_trace_hook(0x000F5988u, pos_src_hook); psp_trace_hook(0x00069AE0u, god_hook); psp_trace_hook(0x000E80C4u, body_move_hook); psp_trace_hook(0x0001FF60u, cam_fov_hook); psp_trace_hook(0x00133B30u, cam_proj_hook); psp_trace_hook(0x0002018Cu, w2s_hook); psp_trace_hook(0x0033D7A4u, entry_guard); psp_trace_hook(0x000A5044u, gui_flush); psp_trace_hook(0x0012C330u, throw_key); psp_trace_hook(0x000B73D0u, ctl_get); psp_trace_hook(0x001E8788u, upg_update); psp_trace_hook(0x001EBE00u, upg_setstate); psp_trace_hook(0x0020E85Cu, vehicle_aim_hook); psp_trace_hook(0x002364D4u, flyer_hook); psp_trace_hook(0x000B9170u, con_print); psp_trace_hook(0x000F0A10u, text_keys_hook); psp_trace_hook(0x0009CDBCu, text_keys_hook); psp_trace_hook(0x0012CD38u, movie_hook); psp_trace_hook(0x003380ECu, glyph_code_hook); psp_trace_hook(0x00045C60u, glyph_hash_hook);
+    psp_trace_hook(0x0009E9E8u, page_input); psp_trace_hook(0x0001FE08u, cam_fov_hook);   psp_trace_hook(0x000F5988u, pos_src_hook); psp_trace_hook(0x00069AE0u, god_hook); psp_trace_hook(0x000E80C4u, body_move_hook); psp_trace_hook(0x0001FF60u, cam_fov_hook); psp_trace_hook(0x00133B30u, cam_proj_hook); psp_trace_hook(0x0002018Cu, w2s_hook); psp_trace_hook(0x0033D7A4u, entry_guard); psp_trace_hook(0x000A5044u, gui_flush); psp_trace_hook(0x0012C330u, throw_key); psp_trace_hook(0x000B73D0u, ctl_get); psp_trace_hook(0x001E8788u, upg_update); psp_trace_hook(0x001EBE00u, upg_setstate); psp_trace_hook(0x0020E85Cu, vehicle_aim_hook); psp_trace_hook(0x002364D4u, flyer_hook); psp_trace_hook(0x000B9170u, con_print); psp_trace_hook(0x00333CECu, nick_hook); psp_trace_hook(0x000F0A10u, text_keys_hook); psp_trace_hook(0x0009CDBCu, text_keys_hook); psp_trace_hook(0x0012CD38u, movie_hook); psp_trace_hook(0x003380ECu, glyph_code_hook); psp_trace_hook(0x00045C60u, glyph_hash_hook);
     }
     psp_tex_post = tex_post;
     psp_sprite_color = sprite_color;

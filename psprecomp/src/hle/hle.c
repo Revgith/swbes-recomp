@@ -136,7 +136,7 @@ void psp_hle_call(uint32_t nid) {
     switch (nid) {
     case 0x0AD043EDu: case 0xEC0635C1u: case 0x5E7F79C9u:   /* sceNetAdhocctlConnect / Create / Join */
     case 0xA5C055CEu: case 0x1FF89745u: psp_netplay = 1; break;   /* ...EnterGameMode */
-    case 0x34401D65u: case 0xCF8E084Du: psp_netplay = 0; break;   /* Disconnect / ExitGameMode */
+    case 0x34401D65u: case 0xCF8E084Du: case 0x9D689E13u: psp_netplay = 0; break;   /* Disconnect / ExitGameMode / Term */
     }
 #ifdef PSPRECOMP_DEV
     if (nid == 0x237DBD4Fu)
@@ -252,6 +252,7 @@ void psp_hle_init(void) {
     psp_io_register();
     psp_misc_init();
     psp_misc_register();
+    psp_net_register();
     psp_power_init();
     psp_power_register();
 }

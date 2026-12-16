@@ -47,6 +47,20 @@ The exe isn't signed, so Windows may warn on first run: click **More info > Run 
 2. Install Visual Studio (C/C++ workload) and CMake, then run `scripts\build.ps1`. It builds the recompiler, recompiles the EBOOT into C (`build\gen`), and builds `build\swbes.exe`.
 3. Run `build\swbes.exe`; it finds `game_data\` beside it or one folder up. To publish a release or hotfix, see `RELEASING.md`.
 
+## LAN multiplayer
+Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
+
+```ini
+[lan]
+name=Player
+password=
+port=27660
+```
+
+`name` is your player name. Everyone in a game needs the same `password`; left empty, the game is open to the LAN. `port` is the first of 8 UDP ports used.
+
+Traffic is encrypted and only accepted from local network addresses (including Tailscale). Allow `swbes.exe` on private networks when Windows Firewall asks.
+
 ## Movies
 Video playback uses `ffmpeg.exe`, copied next to `swbes.exe` at build time. `scripts/build_ffmpeg.sh` (MSYS2 MinGW64) builds a minimal LGPL, H.264-only ffmpeg into `third_party/ffmpeg-min`, which the build prefers; otherwise any `ffmpeg` on PATH (or `-DSWBES_FFMPEG=...`) is used. Without one, movies are skipped.
 

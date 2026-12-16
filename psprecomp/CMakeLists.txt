@@ -61,6 +61,7 @@ add_library(psprecomp STATIC
     src/hle/misc.c
     src/hle/savedata.c
     src/hle/atrac.c
+    src/hle/net.c
 )
 
 target_include_directories(psprecomp PUBLIC
@@ -82,6 +83,7 @@ target_compile_definitions(psprecomp PUBLIC
 )
 if(WIN32)
     target_link_libraries(psprecomp PUBLIC xinput9_1_0 winmm windowscodecs ole32 shell32)   # controller input, audio out, mod PNGs
+    target_link_libraries(psprecomp PUBLIC ws2_32 iphlpapi bcrypt)   # ad hoc over the LAN (hle/net.c)
 endif()
 if(PSPRECOMP_REAL_THREADS AND WIN32)
     target_link_libraries(psprecomp PUBLIC winmm opengl32)   # timeBeginPeriod

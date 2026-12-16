@@ -173,6 +173,7 @@ uint64_t psp_io_bytes_read(void);
 
 void psp_misc_init(void);
 void psp_misc_register(void);
+void psp_net_register(void);   /* ad hoc wireless over the LAN (hle/net.c) */
 void psp_misc_reset(void);
 int  psp_exit_requested(void);
 void psp_ctrl_set(uint32_t buttons, uint8_t ax, uint8_t ay);

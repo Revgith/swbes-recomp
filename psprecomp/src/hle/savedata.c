@@ -17,6 +17,7 @@
 #include "psprecomp/hle.h"
 #include "psprecomp/mem.h"
 #include "psprecomp/recomp_rt.h"
+#include "psprecomp/lan.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,14 +181,15 @@ static void hle_GetStatus(void) {
 static void hle_Shutdown(void) { g_status = ST_SHUTDOWN; psp_ret(0); }
 static void hle_Update(void)   { psp_ret(0); }
 
-/* sceUtilityOsk: the on-screen keyboard, answered at once with "Player".
+/* sceUtilityOsk: the on-screen keyboard, answered at once with the player's name
+ * (the PC menu's Multiplayer name), so new profiles and server names get it.
  * Params: base 0x30, datacount @0x30, data* @0x34. Each SceUtilityOskData:
  * outtextlength @0x24, outtext* (UTF-16) @0x28, result @0x2C, outtextlimit @0x30. */
 static int g_osk = ST_NONE;
 static void hle_OskInitStart(void) {
     uint32_t p = psp_arg(0);
     uint32_t n = psp_read32(p + 0x30), d = psp_read32(p + 0x34);
-    static const char name[] = "Player";
+    const char *name = psp_lan_name();
     for (uint32_t k = 0; k < n && k < 8 && d; k++, d += 0x34) {
         uint32_t out = psp_read32(d + 0x28), lim = psp_read32(d + 0x30);
         uint32_t len = 0;
