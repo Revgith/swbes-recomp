@@ -7,6 +7,7 @@
  * net.c accepts nothing else. A mapping says "psprecomp LAN" and names this PC, so one left
  * by a run that did not end well is ours to replace, and another PC's is left alone. */
 #include "psprecomp/lan.h"
+#include "psprecomp/window.h"
 #include "lan_sys.h"
 
 #include <stdio.h>
@@ -131,7 +132,7 @@ static void upnp_unmap(int port) {
 static DWORD WINAPI worker(void *u) {
     (void)u;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    ULONGLONG fw_at = 0, tried = 0;
+    ULONGLONG fw_at = 0, tried = 0, open_at = 0; int told = 0;
     while (!g_quit) {
         slock(); const int port = g_port, map = g_map, mapped = g_mapped, re = g_recheck; g_recheck = 0; sunlock();
         const ULONGLONG now = GetTickCount64();
@@ -154,8 +155,12 @@ static DWORD WINAPI worker(void *u) {
                 if (g_port == port && g_map) g_router = r;
                 sunlock();
             }
+            /* in the game's own menus or a match, where the PC menu's status is not in sight */
+            int players = 0; if (!open_at) open_at = now;
+            if (psp_netplay && !told && now - open_at > 8000 && psp_lan_firewall() == 0 && psp_lan_status(&players, NULL) > 0 && !players) {
+                told = 1; psp_error("Multiplayer", "Blocked by Windows Firewall. Press F1 > Multiplayer > Allow.", 12); }
             psp_lan_idle();
-        } else { fw_at = tried = 0; slock(); g_fw = -1; sunlock(); }
+        } else { fw_at = tried = open_at = 0; told = 0; slock(); g_fw = -1; sunlock(); }
         WaitForSingleObject(g_wake, port ? 1000 : INFINITE);
     }
     if (g_mapped) upnp_unmap(g_mapped);

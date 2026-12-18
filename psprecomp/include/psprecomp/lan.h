@@ -15,12 +15,14 @@ void psp_lan_set_peers(const char *s);     /* saved and resolved; a live link us
 /* 0 off, 1 online, 2 / 3 online but only copies with another password / version heard
  * (last 10 s), 4 online with no network but this PC, 5 online, [lan] peers listed but none
  * answers (a host over the internet answers nothing that fails its password or version),
- * -1 could not open (no free port).
+ * 6 a [lan] peer's name was not found, 7 the [lan] peers are this PC itself,
+ * -1 could not open (no free port), -2 no encryption (Wine without libgcrypt).
  * *players: others in the game (heard from in the last 10 s). */
 int psp_lan_status(int *players, int *port);
+int psp_lan_base(void);   /* the first of the 8 UDP ports used */
 /* Each frame the PC menu shows the link's state: opens it (the game's ad hoc id from
- * psp_lan_set_game) until the menu stops asking, so the state shows before the game's own
- * menus are reached. */
+ * psp_lan_set_game) until 10 minutes after the menu stops asking, so the state shows before the
+ * game's own menus are reached and other PCs' menus find this one. */
 void psp_lan_menu(void);
 /* While the link is open (lan_sys.c): */
 int psp_lan_firewall(void);       /* 1 Windows Firewall lets other PCs in, 0 blocked, -1 not known */

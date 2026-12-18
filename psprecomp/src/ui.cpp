@@ -274,66 +274,92 @@ static void options(psp_settings_t *s) {
 
 /* LAN play: the game's Multiplayer > Ad Hoc runs over the network (hle/net.c). */
 static int name_char(ImGuiInputTextCallbackData *d) { return d->EventChar < 0x20 || d->EventChar > 0x7E; }   /* printable ASCII only */
+static bool mp_table(const char *id) {
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp)) return false;
+    ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.8f);
+    return true;
+}
+/* In the order a player needs it: what everyone must do, what is a matter of taste, and what
+ * only the internet or a VPN needs. */
 static void multiplayer(void) {
     static char name[17], pass[64], peers[256]; static bool show;
     if (!ImGui::IsAnyItemActive()) {   /* (re)read while nothing is being typed */
         snprintf(name, sizeof name, "%s", psp_lan_name()); snprintf(pass, sizeof pass, "%s", psp_lan_password()); snprintf(peers, sizeof peers, "%s", psp_lan_peers()); }
-    if (!ImGui::BeginTable("mp", 2, ImGuiTableFlags_SizingStretchProp)) return;
-    ImGui::TableSetupColumn("l", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch, 1.2f);
-    row("Name", "Your name in multiplayer games.");
-    ImGui::InputText("##name", name, sizeof name, ImGuiInputTextFlags_CallbackCharFilter, name_char);
-    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_name(name);
-    row("Password", "Players only see games with the same password. Empty: anyone on your network.");
-    ImGui::SetNextItemWidth(-(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Show").x + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x));
-    ImGui::InputText("##pass", pass, sizeof pass, show ? 0 : ImGuiInputTextFlags_Password);
-    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_password(pass);
-    ImGui::SameLine(); ImGui::Checkbox("Show", &show);
-    row("Other PCs", "Addresses or names of PCs to reach directly, for VPNs such as Tailscale. Separate with spaces.");
-    ImGui::InputText("##peers", peers, sizeof peers);
-    if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_peers(peers);
     psp_lan_menu();   /* online while this tab shows, so the state below is real */
-    int n = 0, port = 0; const int st = psp_lan_status(&n, &port);
+    int n = 0, port = 0; const int st = psp_lan_status(&n, &port), base = psp_lan_base();
     const int fw = st > 0 ? psp_lan_firewall() : -1;
-    row("Status");
     static const ImVec4 amber(0.95f, 0.70f, 0.15f, 1.0f);
-    if (fw == 0) {   /* other PCs cannot reach this one: the first thing to fix */
-        ImGui::TextColored(amber, "Blocked by Windows Firewall");
-        ImGui::SetItemTooltip("Other PCs cannot reach this one.");
-        ImGui::SameLine(); if (ImGui::SmallButton("Allow")) psp_lan_firewall_fix();
-        ImGui::SetItemTooltip("Let swbes.exe through on any network. Windows asks for administrator rights.");
-    } else if (st >= 2 && st <= 5) {
-        ImGui::TextColored(amber, "%s", st == 2 ? "Another password is in use nearby" : st == 3 ? "Another version or other mods in use nearby"
-                                      : st == 4 ? "No network found, this PC only" : "No answer from other PCs");
-        ImGui::SetItemTooltip("UDP port %d", port);
-    } else if (st > 0) {
-        if (n) ImGui::Text("Online, %d other player%s", n, n == 1 ? "" : "s"); else ImGui::TextUnformatted("Online, no other players yet");
-        ImGui::SetItemTooltip("UDP port %d", port);
-    } else if (st < 0) ImGui::TextColored(amber, "Could not go online");
-    else ImGui::TextDisabled("Offline");
-    tip_end();
-    char addr[32]; const int pub = st > 0 ? psp_lan_address(addr, sizeof addr) : 0;
-    if (st > 0 && addr[0]) {
-        static bool reveal;
-        row("Your address", pub ? "Your public address: other players put it in Other PCs. Only give it to people you play with."
-                                : "Other players put it in Other PCs.");
-        ImGui::AlignTextToFramePadding();
-        if (pub && !reveal) ImGui::TextUnformatted("***.***.***.***"); else ImGui::TextUnformatted(addr);
-        ImGui::SameLine(); if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(addr);
-        if (pub) { ImGui::SameLine(); ImGui::Checkbox("Show##addr", &reveal); }
-        tip_end();
+
+    ImGui::SeparatorText("How to play");
+    ImGui::TextUnformatted("1. Every PC: same network, game version, mods and password (if any).");
+    ImGui::TextUnformatted("2. One player: Multiplayer > Ad Hoc > Create.");
+    ImGui::TextUnformatted("3. Everyone else: Multiplayer > Ad Hoc > Join.");
+    ImGui::TextDisabled("Infrastructure does not work: its servers are gone.");
+    if (mp_table("mp1")) {
+        row("Status");
+        const char *next = NULL;   /* what to do about it */
+        char ports[96]; snprintf(ports, sizeof ports, "Open this tab on the other PC too. Still nothing: allow UDP %d-%d in its firewall.", base, base + 7);
+        if (fw == 0 && !n) {   /* other PCs cannot reach this one: the first thing to fix */
+            ImGui::TextColored(amber, "Blocked by Windows Firewall");
+            ImGui::SameLine(); if (ImGui::SmallButton("Allow")) psp_lan_firewall_fix();
+            ImGui::SetItemTooltip("Let swbes.exe through on any network. Windows asks for administrator rights.");
+            next = "Click Allow, then Yes.";
+        } else if (st >= 2 && st <= 7) {
+            static const char *const S[] = { "Another password nearby", "Another version or other mods nearby", "No network found", "No answer from other PCs", "Other PCs: address not found", "Other PCs: that is this PC's address" };
+            ImGui::TextColored(amber, "%s", S[st - 2]);
+            next = st == 2 ? "Use the same password on every PC, or none." : st == 3 ? "Use the same version and mods on every PC." : st == 4 ? "Connect this PC to the network."
+                 : st == 5 ? ports : st == 6 ? "Check what is typed in Other PCs." : "Enter the other PC's address there, not this one's.";
+        } else if (st > 0) {
+            if (n) ImGui::Text("Connected, %d other player%s", n, n == 1 ? "" : "s"); else { ImGui::TextUnformatted("Ready, no other PC found yet"); next = ports; }
+        } else if (st < 0) {
+            ImGui::TextColored(amber, "%s", st == -2 ? "No encryption" : "Could not go online");
+            next = st == -2 ? "On Linux, install libgcrypt." : "Close other copies of the game.";
+        } else ImGui::TextDisabled("Offline");
+        if (next) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", next); ImGui::PopTextWrapPos(); }
+        tip_end(); ImGui::EndTable();
     }
-    const int rt = st > 0 ? psp_lan_router() : PSP_LAN_ROUTER_OFF;
-    if (rt != PSP_LAN_ROUTER_OFF) {
-        row("Router", "In a game with a password, the router is asked to let other players in from the internet (UPnP).");
-        if (rt == PSP_LAN_ROUTER_OPEN) ImGui::Text("Port %d open", port);
-        else if (rt == PSP_LAN_ROUTER_ASKING) ImGui::TextDisabled("Asking...");
-        else ImGui::TextColored(amber, "%s", rt == PSP_LAN_ROUTER_TAKEN ? "Port in use by another PC" : rt == PSP_LAN_ROUTER_NO_PUBLIC ? "No public address (shared connection)" : "No answer (UPnP off?)");
-        tip_end();
+
+    ImGui::SeparatorText("Optional");
+    if (mp_table("mp2")) {
+        row("Name", "Your name in multiplayer games.");
+        ImGui::InputText("##name", name, sizeof name, ImGuiInputTextFlags_CallbackCharFilter, name_char);
+        if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_name(name);
+        row("Password", "Only players with the same password can join.");
+        ImGui::SetNextItemWidth(-(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Show").x + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::GetStyle().ItemSpacing.x));
+        ImGui::InputTextWithHint("##pass", "None", pass, sizeof pass, show ? 0 : ImGuiInputTextFlags_Password);
+        if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_password(pass);
+        ImGui::SameLine(); ImGui::Checkbox("Show", &show);
+        tip_end(); ImGui::EndTable();
     }
-    ImGui::EndTable();
-    ImGui::Spacing();
-    ImGui::TextDisabled("In game: Multiplayer > Ad Hoc.");
+
+    ImGui::SeparatorText("Internet or VPN only");
+    ImGui::TextUnformatted("1. Internet: every PC needs the same password.");
+    ImGui::TextUnformatted("2. Everyone who joins: enter the host's address in Other PCs.");
+    if (mp_table("mp3")) {
+        row("Other PCs", "Addresses or names. Separate with spaces.");
+        ImGui::InputTextWithHint("##peers", "Not needed on the same network", peers, sizeof peers);
+        if (ImGui::IsItemDeactivatedAfterEdit()) psp_lan_set_peers(peers);
+        char addr[32]; const int pub = st > 0 ? psp_lan_address(addr, sizeof addr) : 0;
+        if (st > 0 && addr[0]) {
+            static bool reveal;
+            row("Your address", pub ? "Your public address. Only give it to people you play with." : "The host gives this to the others.");
+            ImGui::AlignTextToFramePadding();
+            if (pub && !reveal) ImGui::TextUnformatted("***.***.***.***"); else ImGui::TextUnformatted(addr);
+            ImGui::SameLine(); if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(addr);
+            if (pub) { ImGui::SameLine(); ImGui::Checkbox("Show##addr", &reveal); }
+        }
+        const int rt = st > 0 ? psp_lan_router() : PSP_LAN_ROUTER_OFF;
+        if (rt != PSP_LAN_ROUTER_OFF) {
+            row("Router", "For an internet host: the router is asked to open the port (UPnP). If it does not, forward it by hand.");
+            if (rt == PSP_LAN_ROUTER_OPEN) ImGui::Text("Port %d open", port);
+            else if (rt == PSP_LAN_ROUTER_ASKING) ImGui::TextDisabled("Asking...");
+            else if (rt == PSP_LAN_ROUTER_TAKEN) ImGui::TextDisabled("Port in use by another PC");
+            else if (rt == PSP_LAN_ROUTER_NO_PUBLIC) ImGui::TextDisabled("No public address (shared connection)");
+            else ImGui::TextDisabled("Internet host: forward UDP %d by hand", port);
+        }
+        tip_end(); ImGui::EndTable();
+    }
 }
 
 static void mods(void) {

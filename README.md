@@ -48,7 +48,7 @@ The exe isn't signed, so Windows may warn on first run: click **More info > Run 
 3. Run `build\swbes.exe`; it finds `game_data\` beside it or one folder up. To publish a release or hotfix, see `RELEASING.md`.
 
 ## LAN multiplayer (experimental)
-New in 0.2.0 and so far only tested with two copies on one PC, so expect problems. Testers are wanted: please [report](https://github.com/Revgith/swbes-recomp/issues) what works and what doesn't, with `swbes.log` from each PC. Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join. Settings go in `game_data\settings.ini`:
+So far only tested with two copies on one PC and between simulated PCs, so expect problems. Testers are wanted: please [report](https://github.com/Revgith/swbes-recomp/issues) what works and what doesn't, with `swbes.log` from each PC. Multiplayer > Ad Hoc works between PCs on the same network (or the same PC, run twice). One player picks Create, the others Join (not Infrastructure: its servers are gone). Settings go in `game_data\settings.ini`:
 
 ```ini
 [lan]
@@ -63,6 +63,15 @@ port=27660
 In a game, only the host can use cheats, and the host's aim assist settings apply to everyone.
 
 Traffic is encrypted and only accepted from local network addresses (including Tailscale) and from `peers`. The Multiplayer tab says when Windows Firewall blocks the game (common when Windows marks the network as Public); its Allow button fixes that. It also shows your address, to give the others for their `peers`.
+
+If two PCs on the same network do not find each other:
+1. Open F1 > Multiplayer on both. A PC only answers while that tab is open (and for 10 minutes after), or in Multiplayer > Ad Hoc.
+2. Allow UDP ports 27660-27667 in the firewall on both. On Linux the game cannot check this itself: `sudo ufw allow 27660:27667/udp`, or `sudo firewall-cmd --permanent --add-port=27660-27667/udp` and `sudo firewall-cmd --reload`.
+3. Put each PC's address in the other's `peers`.
+
+The game also greets every address on the local network by itself, which often gets through a firewall without any of this.
+
+Router settings and UPnP do not matter on the same network. On Linux outside Steam, Proton also needs `libgcrypt`.
 
 Over the internet without a VPN: everyone sets the same `password`, the host's router forwards UDP port 27660 (asked for automatically by UPnP; otherwise set it up by hand), and the others put the host's public address in `peers`, as shown on the host's Multiplayer tab. With a password set, the host also accepts players from outside its network who know it.
 

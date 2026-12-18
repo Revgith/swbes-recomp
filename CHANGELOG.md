@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+**Multiplayer is still experimental.** This release makes it easier to connect, but it has only been tested between simulated PCs, not two real ones, so expect problems. Please report what works and what doesn't in the GitHub issues, with `swbes.log` from each PC.
+
+Everyone needs 0.2.1: it does not see 0.2.0 games.
+
+- PCs on the same network now find each other through most firewalls, without typing addresses.
+- F1 > Multiplayer shows how to play step by step, what is optional, and what only internet or VPN play needs. The status says what to do about a problem.
+- A warning in Ad Hoc when Windows Firewall blocks the game.
+- Other PCs still find this one for 10 minutes after the Multiplayer tab is closed.
+- A mistyped address or PC name is reported, and no longer freezes the menu.
+- Linux: says when `libgcrypt` is missing instead of finding nobody.
+
 ## 0.2.0
 
 **Experimental: LAN multiplayer.** It has only been tested with two copies on one PC so far, so expect problems. Testers are wanted: please report what works and what doesn't in the GitHub issues, with `swbes.log` from each PC. Setup is in the README (LAN multiplayer).
