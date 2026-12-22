@@ -164,7 +164,7 @@ int swbes_find_game(char *elf, size_t elf_cap, char *disc, size_t disc_cap) {
         strcat(tool, "ebootdec.exe");
         snprintf(cmd, sizeof cmd, "\"%s\" \"%s\" \"%s\"", tool, src, dst);
         STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi; DWORD rc = 1; int started = 0;
-        fprintf(stderr, "game data: decrypting %s (once)\n", src);
+        fprintf(stderr, "game data: decrypting %s (once)\n", psp_logpath(src));
         if ((started = CreateProcessA(tool, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi) != 0)) {
             WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &rc);
             CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
