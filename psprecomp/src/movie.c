@@ -142,7 +142,8 @@ static int load_subs(const char *movie, int lang, sub_cue *cue, int max, uint8_t
             for (uint32_t k = 0; k < tcnt && q + 8 <= tn; k++) {
                 uint32_t h, c; memcpy(&h, tb + q, 4); memcpy(&c, tb + q + 4, 4);
                 if (q + 8 + (size_t)c * 2 > tn) break;
-                if (h == id && c) { cue[n].text = (const wchar_t *)(tb + q + 8); n++; break; }
+                if (h == id && c) { memset(tb + q + 8 + ((size_t)c - 1) * 2, 0, 2);   /* the NUL belongs there: a bad file may lack it */
+                    cue[n].text = (const wchar_t *)(tb + q + 8); n++; break; }
                 q += 8 + (size_t)c * 2;
             }
         }

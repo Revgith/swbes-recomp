@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2
+
+Small hotfix with security fixes. Multiplayer is still experimental.
+
+Everyone in a multiplayer game needs 0.2.2: it does not play with 0.2.1.
+
+- Multiplayer: only the host's aim assist settings apply. Before, another player, even one still in the menu, could change them for the others.
+- Multiplayer: stronger encryption keys (P-384).
+- Damaged or tampered disc images, EBOOTs and subtitle files are refused or handled safely.
+- A failed .iso unpack no longer leaves its files behind.
+
 ## 0.2.1
 
 **Multiplayer is still experimental.** This release makes it easier to connect, but it has only been tested between simulated PCs, not two real ones, so expect problems. Please report what works and what doesn't in the GitHub issues, with `swbes.log` from each PC.

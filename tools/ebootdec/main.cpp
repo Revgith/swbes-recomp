@@ -17,7 +17,7 @@ static int relocate(u8 *b, u32 n) {
     u32 seg_va[16] = {}, seg_off[16] = {};
     for (u32 i = 0; i < phnum && i < 16; i++) { seg_off[i] = rd(b + phoff + 32 * i + 4); seg_va[i] = rd(b + phoff + 32 * i + 8); }
     auto at = [&](u32 va) -> u8 * {             // vaddr to file pointer (segment 0 or 1)
-        for (int i = phnum - 1; i >= 0; i--) if (va >= seg_va[i]) { u32 o = va - seg_va[i] + seg_off[i]; return o + 4 <= n ? b + o : nullptr; }
+        for (int i = phnum - 1; i >= 0; i--) if (va >= seg_va[i]) { const u64 o = (u64)(va - seg_va[i]) + seg_off[i]; return o + 4 <= n ? b + o : nullptr; }
         return nullptr;
     };
     for (u32 s = 0; s < shnum; s++) {
@@ -39,7 +39,10 @@ static int relocate(u8 *b, u32 n) {
                 s32 lo = 0;
                 for (u32 k = r + 1; k < cnt; k++) {
                     const u32 i2 = rd(b + off + 8 * k + 4);
-                    if ((i2 & 0xFF) == 6) { u8 *q = at(seg_va[(i2 >> 8) & 0xFF] + rd(b + off + 8 * k)); if (q) lo = (s16)(rd(q) & 0xFFFF); break; }
+                    if ((i2 & 0xFF) != 6) continue;
+                    const u32 os2 = (i2 >> 8) & 0xFF; if (os2 >= 16) return -1;
+                    u8 *q = at(seg_va[os2] + rd(b + off + 8 * k)); if (q) lo = (s16)(rd(q) & 0xFFFF);
+                    break;
                 }
                 const u32 full = (op << 16) + lo + to;
                 wr(p, (op & 0xFFFF0000u) | (((full - (s16)(full & 0xFFFF)) >> 16) & 0xFFFF));

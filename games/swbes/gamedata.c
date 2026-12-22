@@ -23,7 +23,10 @@ static int head(const char *p, uint8_t *b, int n) {
 
 /* ---- ISO9660, just enough to unpack a UMD image ---------------------------- */
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t iso_left;   /* bytes the unpack may still write: entries can share one extent, so a small image could fill the disk */
 static int iso_copy(FILE *iso, uint32_t lba, uint32_t size, const char *dst) {
+    if (size > iso_left) return -1;
+    iso_left -= size;
     FILE *o = fopen(dst, "wb"); if (!o) return -1;
     static uint8_t buf[1 << 20];
     _fseeki64(iso, (int64_t)lba * 2048, SEEK_SET);
@@ -56,15 +59,34 @@ static int iso_dir(FILE *iso, uint32_t lba, uint32_t size, const char *dst, int 
     }
     free(d); return rc;
 }
+/* Deletes a folder and what is in it; a link in it goes, not what it points to. */
+static void remove_tree(const char *dir) {
+    char p[1024]; WIN32_FIND_DATAA fd;
+    const DWORD a = GetFileAttributesA(dir);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT) && snprintf(p, sizeof p, "%s/*", dir) < (int)sizeof p) {
+        HANDLE h = FindFirstFileA(p, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+                if (snprintf(p, sizeof p, "%s/%s", dir, fd.cFileName) >= (int)sizeof p) continue;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p); else DeleteFileA(p);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+    RemoveDirectoryA(dir);
+}
 static int iso_unpack(const char *iso_path, const char *dst) {
     FILE *f = fopen(iso_path, "rb"); if (!f) return -1;
     uint8_t pvd[2048]; _fseeki64(f, 16 * 2048, SEEK_SET);
     if (fread(pvd, 1, 2048, f) != 2048 || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5)) { fclose(f); return -1; }
     char tmp[1024]; snprintf(tmp, sizeof tmp, "%s.partial", dst);
-    iso_entries = 0;
+    remove_tree(tmp);   /* what an interrupted unpack left */
+    iso_entries = 0; iso_left = 2ull << 30;   /* a UMD holds 1.8 GB */
     const int rc = iso_dir(f, le32(pvd + 156 + 2), le32(pvd + 156 + 10), tmp, 0);
     fclose(f);
-    if (rc || !MoveFileA(tmp, dst)) return -1;   /* a half-unpacked disc never passes for a whole one */
+    if (rc || !MoveFileA(tmp, dst)) { remove_tree(tmp); return -1; }   /* a half-unpacked disc never passes for a whole one */
     return 0;
 }
 

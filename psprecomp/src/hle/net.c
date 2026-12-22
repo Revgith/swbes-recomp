@@ -6,7 +6,7 @@
  *
  * Nothing listens until the game connects (sceNetAdhocctlConnect); the socket closes on
  * disconnect. Each time it opens, a copy starts a session: a random session id and a new
- * P-256 key pair.
+ * P-384 key pair.
  *
  *   HELLO   (group key)  session id, MAC, public key. Sent to every LAN broadcast address,
  *           127.0.0.1 and [lan] peers once a second, to each local address in turn
@@ -26,7 +26,7 @@
  *
  * Wire format (the header is in clear and authenticated; the nonce is session | counter):
  *   "PRA2" HELLO / "PRP2" DATA (4) | fingerprint (4) | session id (4) | counter (8)
- *   HELLO: group (8) | MAC (6) | public key X | Y (64)              encrypted
+ *   HELLO: group (8) | MAC (6) | public key X | Y (96)              encrypted
  *   DATA:  src MAC (6) | dst MAC (6) | src port (2) | dst port (2) | payload; ports 0 0 =
  *          a control message (the host's rules)                     encrypted
  *   GCM tag (16)
@@ -80,7 +80,8 @@
 #define HDR         20         /* magic, fingerprint, session, counter */
 #define INNER       16         /* src MAC, dst MAC, ports */
 #define TAG         16
-#define PUB         64         /* P-256 public key, X | Y */
+#define COORD       48         /* P-384 */
+#define PUB         (2 * COORD) /* public key, X | Y */
 #define HELLO       (8 + 6 + PUB)
 #define WIRE_MAX    (HDR + INNER + PDP_DATA + TAG)
 #define PORTS       8
@@ -100,6 +101,7 @@ static char g_def_product[10], g_def_group[8];   /* psp_lan_set_game: for a link
 static int g_menu_link; static unsigned long long g_menu_at;   /* the PC menu opened the link; last asked */
 static int (*g_host_check)(void);
 static struct { int aim, veh; unsigned long long at; } g_rules;   /* the host's, as last heard */
+static uint8_t g_to[6];       /* who the game last sent to directly: in a client's game only ever its host */
 
 typedef struct { uint8_t mac[6]; uint16_t port; uint16_t len; uint8_t data[PDP_DATA]; } pdp_pkt;
 typedef struct { int used; uint16_t port; pdp_pkt *q; int head, n; } pdp_sock;
@@ -256,7 +258,7 @@ static void resolve_start(void) {
 /* What two copies must share to play together: the wire format, the game, this program's
  * build and the mods that replace game files (texture-only mods do not count). */
 static void make_fp(void) {
-    char s[1024]; size_t k = (size_t)snprintf(s, sizeof s, "psprecomp-lan/2|%s|%s", g_product, g_compat);
+    char s[1024]; size_t k = (size_t)snprintf(s, sizeof s, "psprecomp-lan/3|%s|%s", g_product, g_compat);
     for (int i = 0; i < psp_mods_count() && k < sizeof s; i++) {
         const psp_mod_t *m = psp_mods_get(i);
         if (m->on && m->files) k += (size_t)snprintf(s + k, sizeof s - k, "|%s %s", m->dir, m->version);
@@ -291,7 +293,7 @@ static int new_session(void) {
     forget_peers();
     if (g_ecdh) { BCryptDestroyKey(g_ecdh); g_ecdh = NULL; }
     uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + PUB]; ULONG cb = 0;
-    if (BCryptGenerateKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, &g_ecdh, 256, 0) || BCryptFinalizeKeyPair(g_ecdh, 0)
+    if (BCryptGenerateKeyPair(BCRYPT_ECDH_P384_ALG_HANDLE, &g_ecdh, 384, 0) || BCryptFinalizeKeyPair(g_ecdh, 0)
         || BCryptExportKey(g_ecdh, NULL, BCRYPT_ECCPUBLIC_BLOB, blob, sizeof blob, &cb, 0) || cb != sizeof blob) return 0;
     memcpy(g_pub, blob + sizeof(BCRYPT_ECCKEY_BLOB), PUB);
     /* Try the key agreement on ourselves: under Wine without libgcrypt it fails, and every
@@ -306,15 +308,15 @@ static int new_session(void) {
 /* The key for one pair of sessions: ECDH of the two key pairs, run through HMAC with the
  * group key (so it also takes the password) and both session ids. Both ends get the same. */
 static BCRYPT_KEY_HANDLE pair_key(const uint8_t *pub, const uint8_t *sid) {
-    uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + PUB], raw[32], msg[4 + 32 + 8], key[32];
+    uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + PUB], raw[COORD], msg[4 + COORD + 8], key[32];
     BCRYPT_ECCKEY_BLOB *b = (BCRYPT_ECCKEY_BLOB *)blob;
-    b->dwMagic = BCRYPT_ECDH_PUBLIC_P256_MAGIC; b->cbKey = 32; memcpy(blob + sizeof *b, pub, PUB);
+    b->dwMagic = BCRYPT_ECDH_PUBLIC_P384_MAGIC; b->cbKey = COORD; memcpy(blob + sizeof *b, pub, PUB);
     BCRYPT_KEY_HANDLE pk = NULL, k = NULL; BCRYPT_SECRET_HANDLE sec = NULL; ULONG cb = 0;
-    if (BCryptImportKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, NULL, BCRYPT_ECCPUBLIC_BLOB, &pk, blob, sizeof blob, 0) == 0   /* (an off-curve point fails here) */
+    if (BCryptImportKeyPair(BCRYPT_ECDH_P384_ALG_HANDLE, NULL, BCRYPT_ECCPUBLIC_BLOB, &pk, blob, sizeof blob, 0) == 0   /* (an off-curve point fails here) */
         && BCryptSecretAgreement(g_ecdh, pk, &sec, 0) == 0
         && BCryptDeriveKey(sec, BCRYPT_KDF_RAW_SECRET, NULL, raw, sizeof raw, &cb, 0) == 0 && cb == sizeof raw) {
         const int lo = memcmp(g_sid, sid, 4) < 0;
-        memcpy(msg, "pair", 4); memcpy(msg + 4, raw, 32); memcpy(msg + 36, lo ? g_sid : sid, 4); memcpy(msg + 40, lo ? sid : g_sid, 4);
+        memcpy(msg, "pair", 4); memcpy(msg + 4, raw, COORD); memcpy(msg + 4 + COORD, lo ? g_sid : sid, 4); memcpy(msg + 8 + COORD, lo ? sid : g_sid, 4);
         if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, g_gk, sizeof g_gk, msg, sizeof msg, key, sizeof key) == 0)
             BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &k, NULL, 0, key, sizeof key, 0);
     }
@@ -385,14 +387,14 @@ static void send_rules(const peer_t *p) {
     const uint8_t r[3] = { 3, (uint8_t)s->aim_assist, (uint8_t)s->veh_assist };
     pair_send(p, p->mac, 0, 0, r, sizeof r);
 }
-static void control(const uint8_t *d, int n) {
-    if (n >= 3 && d[0] == 3 && d[1] <= 2 && d[2] <= 1 && !psp_lan_is_host()) {
+static void control(const uint8_t *from, const uint8_t *d, int n) {
+    if (n >= 3 && d[0] == 3 && d[1] <= 2 && d[2] <= 1 && !memcmp(from, g_to, 6) && !psp_lan_is_host()) {   /* any player may send this: only the host's counts */
         g_rules.aim = d[1]; g_rules.veh = d[2]; g_rules.at = GetTickCount64(); }
 }
 
 static void net_close(void) {
     if (g_sock != INVALID_SOCKET) { closesocket(g_sock); g_sock = INVALID_SOCKET; fprintf(stderr, "net: closed, %u datagram(s) received, %u not sent\n", g_rx, g_unsent); lan_sys_link(0, 0, 0); }
-    forget_peers(); g_rules.at = 0; g_menu_link = 0;
+    forget_peers(); g_rules.at = 0; memset(g_to, 0, sizeof g_to); g_menu_link = 0;
 }
 
 /* The link is open: if the game or the mods changed since, a new key and session to match. */
@@ -494,6 +496,7 @@ static peer_t *new_peer(const uint8_t *sid, const uint8_t *mac, const uint8_t *p
 static int net_send(const uint8_t *dmac, uint16_t sport, uint16_t dport, const uint8_t *data, int len) {
     if (g_sock == INVALID_SOCKET) return 0;
     const ULONGLONG now = GetTickCount64(); const int bc = mac_bcast(dmac); int sent = 0;
+    if (!bc && memcmp(g_to, dmac, 6)) { memcpy(g_to, dmac, 6); g_rules.at = 0; }   /* another host: not the last one's rules */
     for (int i = 0; i < PEERS; i++)
         if (live(&g_peer[i], now) && (bc || !memcmp(g_peer[i].mac, dmac, 6))) { pair_send(&g_peer[i], dmac, sport, dport, data, len); sent = 1; if (!bc) break; }
     if (!sent && now - g_hello_at > 250) hello(NULL);   /* nobody to send it to yet: be found sooner */
@@ -587,7 +590,7 @@ static void net_poll(void) {
         if (m < INNER || memcmp(pt, p->mac, 6) || (!mac_bcast(pt + 6) && memcmp(pt + 6, g_mac, 6))) continue;
         heard(p, c, &from);
         const uint16_t sp = (uint16_t)(pt[12] << 8 | pt[13]), dp = (uint16_t)(pt[14] << 8 | pt[15]);
-        if (!sp && !dp) control(pt + INNER, m - INNER);
+        if (!sp && !dp) control(p->mac, pt + INNER, m - INNER);
         else if (g_state) deliver(pt, sp, dp, pt + INNER, m - INNER);   /* the game's, once it has connected (not to sockets left from before) */
     }
 }
